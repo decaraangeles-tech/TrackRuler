@@ -1,0 +1,71 @@
+name: Build iOS IPA
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    name: Build Unsigned IPA (iOS 17+)
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Locate project directory
+        id: locate
+        run: |
+          PROJ_FILE=$(find . -maxdepth 3 -name "project.yml" | head -n 1)
+          if [ -z "$PROJ_FILE" ]; then
+            echo "ERROR: project.yml not found!"
+            ls -la
+            exit 1
+          fi
+          PROJ_DIR=$(dirname "$PROJ_FILE")
+          echo "dir=$PROJ_DIR" >> "$GITHUB_OUTPUT"
+          echo "Project directory: $PROJ_DIR"
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Generate Xcode project
+        working-directory: ${{ steps.locate.outputs.dir }}
+        run: xcodegen generate
+
+      - name: Build Release .app (Unsigned)
+        working-directory: ${{ steps.locate.outputs.dir }}
+        run: |
+          xcodebuild \
+            -project TrackRuler.xcodeproj \
+            -scheme TrackRuler \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            clean build
+
+      - name: Package .ipa
+        working-directory: ${{ steps.locate.outputs.dir }}
+        run: |
+          mkdir -p build/Payload
+          cp -R build/DerivedData/Build/Products/Release-iphoneos/TrackRuler.app build/Payload/
+          cd build
+          zip -r -y TrackRuler-unsigned.ipa Payload
+          ls -lh TrackRuler-unsigned.ipa
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TrackRuler-iOS-IPA
+          path: ${{ steps.locate.outputs.dir }}/build/TrackRuler-unsigned.ipa
+          retention-days: 30
