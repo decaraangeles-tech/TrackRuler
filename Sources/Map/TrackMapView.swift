@@ -235,7 +235,7 @@ struct TrackMapView: UIViewRepresentable {
 
     // MARK: - Keys for Efficient Diffing
 
-    private struct RouteRenderKey: Equatable {
+    struct RouteRenderKey: Equatable {
         let pointCount: Int
         let lastPointID: UUID?
         let activityMode: ActivityMode
@@ -244,7 +244,7 @@ struct TrackMapView: UIViewRepresentable {
         let anchorB: RouteAnchor?
     }
 
-    private struct AnnotationRenderKey: Equatable {
+    struct AnnotationRenderKey: Equatable {
         let pointCount: Int
         let firstPointID: UUID?
         let lastPointID: UUID?
