@@ -86,7 +86,7 @@ struct FootprintMapView: UIViewRepresentable {
         }
     }
 
-    private struct FootprintFingerprint: Equatable {
+    struct FootprintFingerprint: Equatable {
         let ids: [UUID]
         let selectedID: UUID?
     }
