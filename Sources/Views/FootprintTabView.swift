@@ -92,11 +92,9 @@ struct FootprintTabView: View {
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 15)
             .padding(.vertical, 10)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18))
-            .overlay(RoundedRectangle(cornerRadius: 18).stroke(theme.hairline, lineWidth: 1))
-            .shadow(color: .black.opacity(0.06), radius: 8, y: 2)
+            .jellyGlass(theme: theme, cornerRadius: 20)
 
             Spacer()
 
@@ -142,10 +140,8 @@ struct FootprintTabView: View {
         Image(systemName: systemName)
             .font(.system(size: 15, weight: .semibold))
             .foregroundStyle(tint ?? .primary)
-            .frame(width: 40, height: 40)
-            .background(.ultraThinMaterial, in: Circle())
-            .overlay(Circle().stroke(theme.hairline, lineWidth: 1))
-            .shadow(color: .black.opacity(0.06), radius: 5, y: 2)
+            .frame(width: 42, height: 42)
+            .jellyCircle(theme: theme)
     }
 
     private func selectedPreviewCard(_ record: TrackRecord) -> some View {
@@ -212,8 +208,6 @@ struct FootprintTabView: View {
             }
         }
         .padding(16)
-        .background(theme.cardBackground.opacity(0.96), in: RoundedRectangle(cornerRadius: 22))
-        .overlay(RoundedRectangle(cornerRadius: 22).stroke(theme.hairline, lineWidth: 1))
-        .shadow(color: .black.opacity(0.08), radius: 12, y: 4)
+        .jellyGlass(theme: theme, cornerRadius: 24)
     }
 }

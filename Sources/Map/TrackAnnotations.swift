@@ -9,6 +9,8 @@ final class TrackAnnotation: NSObject, MKAnnotation {
         case milestone(String)
         case waypoint(TrackWaypoint)
         case placeVisit(PlaceVisit)
+        case plannedOrigin(String)
+        case plannedDestination(String)
         case rulerA
         case rulerB
         case chartCursor
@@ -157,6 +159,45 @@ enum TrackAnnotationBadgeFactory {
                 let sSize = symbol.size
                 symbol.draw(at: CGPoint(x: rect.midX - sSize.width / 2, y: rect.midY - sSize.height / 2))
             }
+        }
+    }
+
+    static func destinationBadge(name: String, isOrigin: Bool) -> UIImage {
+        let shortName = name.count > 10 ? String(name.prefix(9)) + "…" : name
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: UIFont.systemFont(ofSize: 11.5, weight: .bold),
+            .foregroundColor: UIColor.white
+        ]
+        let attrStr = NSAttributedString(string: shortName, attributes: attrs)
+        let textSize = attrStr.size()
+        let width = max(54, textSize.width + 22)
+        let height: CGFloat = 28
+        let canvas = CGSize(width: width + 8, height: height + 10)
+
+        let renderer = UIGraphicsImageRenderer(size: canvas)
+        return renderer.image { ctx in
+            let cg = ctx.cgContext
+            let rect = CGRect(x: 4, y: 4, width: width, height: height)
+            let path = UIBezierPath(roundedRect: rect, cornerRadius: height / 2)
+
+            cg.saveGState()
+            cg.setShadow(offset: CGSize(width: 0, height: 2), blur: 6, color: UIColor.black.withAlphaComponent(0.24).cgColor)
+            let fill = isOrigin
+                ? UIColor(red: 0.25, green: 0.67, blue: 0.54, alpha: 0.96)
+                : UIColor(red: 0.92, green: 0.42, blue: 0.34, alpha: 0.96)
+            fill.setFill()
+            path.fill()
+            cg.restoreGState()
+
+            UIColor.white.withAlphaComponent(0.85).setStroke()
+            path.lineWidth = 1.6
+            path.stroke()
+
+            let origin = CGPoint(
+                x: rect.midX - textSize.width / 2,
+                y: rect.midY - textSize.height / 2
+            )
+            attrStr.draw(at: origin)
         }
     }
 

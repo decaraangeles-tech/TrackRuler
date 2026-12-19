@@ -61,7 +61,7 @@ struct HistoryTabView: View {
                 .padding(.top, 8)
                 .padding(.bottom, 28)
             }
-            .background(theme.pageBackground)
+            .background(jellyBackdrop)
             .navigationTitle("足迹日记")
             .navigationDestination(for: UUID.self) { trackID in
                 if let target = tracks.first(where: { $0.id == trackID }) {
@@ -194,15 +194,9 @@ struct HistoryTabView: View {
             .padding(.horizontal, 13)
             .padding(.vertical, 7)
             .foregroundStyle(active ? .white : .primary)
-            .background(
-                active ? theme.accent : theme.cardBackground,
-                in: Capsule()
-            )
-            .overlay(
-                Capsule().stroke(active ? Color.clear : theme.hairline, lineWidth: 1)
-            )
+            .jellyCapsule(theme: theme, active: active)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(JellyPressStyle())
     }
 
     // MARK: - Minimalist Diary Card
@@ -220,7 +214,7 @@ struct HistoryTabView: View {
                     .foregroundStyle(.primary)
             }
             .frame(width: 48, height: 52)
-            .background(theme.subtleSurface, in: RoundedRectangle(cornerRadius: 14))
+            .jellyInnerWell(theme: theme, cornerRadius: 15)
 
             VStack(alignment: .leading, spacing: 7) {
                 HStack(alignment: .firstTextBaseline) {
@@ -263,12 +257,25 @@ struct HistoryTabView: View {
                 .foregroundStyle(.tertiary)
             }
         }
-        .padding(14)
-        .background(theme.cardBackground, in: RoundedRectangle(cornerRadius: 20))
-        .overlay(
-            RoundedRectangle(cornerRadius: 20)
-                .stroke(theme.hairline, lineWidth: 1)
-        )
+        .padding(15)
+        .jellyGlass(theme: theme, cornerRadius: 22)
+    }
+
+    private var jellyBackdrop: some View {
+        ZStack {
+            theme.pageBackground.ignoresSafeArea()
+            Circle()
+                .fill(theme.accent.opacity(0.18))
+                .frame(width: 280, height: 280)
+                .blur(radius: 65)
+                .offset(x: -110, y: -220)
+            Circle()
+                .fill(FreshPalette.sky.opacity(0.14))
+                .frame(width: 260, height: 260)
+                .blur(radius: 65)
+                .offset(x: 130, y: 120)
+        }
+        .ignoresSafeArea()
     }
 
     private func monthLabel(_ date: Date) -> String {

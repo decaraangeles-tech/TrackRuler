@@ -13,8 +13,9 @@ enum PosterGenerator {
         showMapPOIs: Bool,
         isDark: Bool
     ) async -> UIImage? {
+        let mappedCoords = points.map { ChinaCoordTransform.mapCoordinate(fromWGS84: $0.coordinate) }
         guard points.count >= 2,
-              let rect = RouteMath.boundingMapRect(for: points.map(\.coordinate)) else {
+              let rect = RouteMath.boundingMapRect(for: mappedCoords) else {
             return nil
         }
 
@@ -76,7 +77,7 @@ enum PosterGenerator {
 
             snapshot.image.draw(in: CGRect(origin: .zero, size: mapSize))
 
-            let screenPts = points.map { snapshot.point(for: $0.coordinate) }
+            let screenPts = mappedCoords.map { snapshot.point(for: $0) }
             cg.saveGState()
             cg.setLineCap(.round)
             cg.setLineJoin(.round)
@@ -185,7 +186,7 @@ enum PosterGenerator {
             }
 
             let brand = NSAttributedString(
-                string: "迹尺 · 每日足迹日记",
+                string: "溜达记 · 每日足迹日记",
                 attributes: [
                     .font: UIFont.systemFont(ofSize: 22, weight: .medium),
                     .foregroundColor: secondaryText.withAlphaComponent(0.75)

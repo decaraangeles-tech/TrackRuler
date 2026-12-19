@@ -77,7 +77,7 @@ struct FootprintMapView: UIViewRepresentable {
     }
 
     private func fitAll(entries: [FootprintTrackEntry], in mapView: MKMapView, animated: Bool) {
-        let coords = entries.flatMap { $0.points.map(\.coordinate) }
+        let coords = entries.flatMap { $0.points.map { ChinaCoordTransform.mapCoordinate(fromWGS84: $0.coordinate) } }
         guard let rect = RouteMath.boundingMapRect(for: coords) else { return }
         let padding = UIEdgeInsets(top: 120, left: 40, bottom: 180, right: 40)
         mapView.setVisibleMapRect(rect, edgePadding: padding, animated: animated)
@@ -130,10 +130,10 @@ struct FootprintMapView: UIViewRepresentable {
                 if let anchor = RouteMath.closestAnchor(
                     toScreenPoint: tapPoint,
                     in: entry.points,
-                    converter: { mapView.convert($0, toPointTo: mapView) },
+                    converter: { mapView.convert(ChinaCoordTransform.mapCoordinate(fromWGS84: $0), toPointTo: mapView) },
                     maxHitRadius: bestDistance
                 ) {
-                    let screenPt = mapView.convert(anchor.coordinate, toPointTo: mapView)
+                    let screenPt = mapView.convert(ChinaCoordTransform.mapCoordinate(fromWGS84: anchor.coordinate), toPointTo: mapView)
                     let dist = hypot(screenPt.x - tapPoint.x, screenPt.y - tapPoint.y)
                     if dist < bestDistance {
                         bestDistance = dist

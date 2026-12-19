@@ -185,10 +185,6 @@ struct ElevationSpeedChartView: View {
             .frame(height: 170)
         }
         .padding(16)
-        .background(theme.cardBackground, in: RoundedRectangle(cornerRadius: 20))
-        .overlay(
-            RoundedRectangle(cornerRadius: 20)
-                .stroke(theme.hairline, lineWidth: 1)
-        )
+        .jellyGlass(theme: theme, cornerRadius: 22)
     }
 }

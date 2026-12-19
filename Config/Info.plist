@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>zh_CN</string>
 	<key>CFBundleDisplayName</key>
-	<string>迹尺</string>
+	<string>溜达记</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -51,11 +51,11 @@
 		<string>location</string>
 	</array>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>迹尺需要访问您的位置，以便在地图上精准绘制出行路线并计算距离。</string>
+	<string>溜达记需要访问您的位置，以便自动记录您每天走过的路线与停留地点。</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
-	<string>为了在锁屏或切换后台时继续不间断地记录您的完整出行轨迹，请允许「始终」访问位置。</string>
+	<string>为了在锁屏或后台全天自动记录您的每日足迹，请允许溜达记「始终」访问位置。</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>迹尺需要相册写入权限，用于将生成的路线海报保存到您的照片库。</string>
+	<string>溜达记需要相册写入权限，用于将生成的每日足迹海报保存到您的照片库。</string>
 	<key>UTImportedTypeDeclarations</key>
 	<array>
 		<dict>

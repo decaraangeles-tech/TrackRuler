@@ -25,6 +25,13 @@ struct TrackMapView: UIViewRepresentable {
     let anchorB: RouteAnchor?
     let chartCursorAnchor: RouteAnchor?
 
+    // Planned Route Search Overlay (already GCJ-02 from MKDirections / MKLocalSearch)
+    var plannedOrigin: PlannedPlace? = nil
+    var plannedDestination: PlannedPlace? = nil
+    var plannedRoutes: [PlannedRouteOption] = []
+    var selectedPlannedRouteIndex: Int = 0
+    var fitPlannedRouteTrigger: Int = 0
+
     // Triggers
     let fitRouteTrigger: Int
     let recenterUserTrigger: Int
@@ -34,6 +41,7 @@ struct TrackMapView: UIViewRepresentable {
     var onDragRulerAnchor: ((Bool, RouteAnchor) -> Void)?
     var onSelectWaypoint: ((TrackWaypoint) -> Void)?
     var onSelectPlace: ((PlaceVisit) -> Void)?
+    var onSelectPlannedRouteIndex: ((Int) -> Void)?
     var onUserPannedMap: (() -> Void)?
 
     func makeCoordinator() -> Coordinator {
@@ -86,7 +94,7 @@ struct TrackMapView: UIViewRepresentable {
             coord.lastShowMapPOIs = showMapPOIs
         }
 
-        // Redraw route overlay only when inputs change
+        // 1. Update Recorded Track Overlay
         let routeKey = RouteRenderKey(
             pointCount: points.count,
             lastPointID: points.last?.id,
@@ -116,13 +124,37 @@ struct TrackMapView: UIViewRepresentable {
             }
         }
 
-        // Update static annotations only when changed
+        // 2. Update Planned Routes Overlay
+        let plannedKey = PlannedRenderKey(
+            routeIDs: plannedRoutes.map(\.id),
+            selectedIndex: selectedPlannedRouteIndex,
+            routeColorKey: routeColorKey
+        )
+        if coord.lastPlannedKey != plannedKey {
+            coord.lastPlannedKey = plannedKey
+            let existing = mapView.overlays.filter { $0 is PlannedRoutesOverlay }
+            if !existing.isEmpty {
+                mapView.removeOverlays(existing)
+            }
+            if !plannedRoutes.isEmpty {
+                let overlay = PlannedRoutesOverlay(
+                    routes: plannedRoutes,
+                    selectedIndex: selectedPlannedRouteIndex,
+                    accentColor: customRouteUIColor
+                )
+                mapView.addOverlay(overlay, level: .aboveRoads)
+            }
+        }
+
+        // 3. Update Annotations (All WGS-84 track items converted to GCJ-02 via ChinaCoordTransform!)
         let annotationKey = AnnotationRenderKey(
             pointCount: points.count,
             firstPointID: points.first?.id,
             lastPointID: points.last?.id,
             waypointIDs: waypoints.map(\.id),
             placeSignature: places.map { "\($0.id.uuidString):\($0.name)" },
+            plannedOriginID: plannedOrigin?.id,
+            plannedDestID: plannedDestination?.id,
             milestoneInterval: milestoneInterval,
             showsEndMarker: !followUserLocation
         )
@@ -131,30 +163,49 @@ struct TrackMapView: UIViewRepresentable {
             coord.lastAnnotationKey = annotationKey
             let stale = mapView.annotations.compactMap { $0 as? TrackAnnotation }.filter { ann in
                 switch ann.kind {
-                case .start, .end, .milestone, .waypoint, .placeVisit: return true
-                case .rulerA, .rulerB, .chartCursor: return false
+                case .start, .end, .milestone, .waypoint, .placeVisit, .plannedOrigin, .plannedDestination:
+                    return true
+                case .rulerA, .rulerB, .chartCursor:
+                    return false
                 }
             }
             mapView.removeAnnotations(stale)
 
             var newAnnotations: [TrackAnnotation] = []
             if let first = points.first {
-                newAnnotations.append(TrackAnnotation(kind: .start, coordinate: first.coordinate, title: "起点"))
+                newAnnotations.append(
+                    TrackAnnotation(
+                        kind: .start,
+                        coordinate: ChinaCoordTransform.mapCoordinate(fromWGS84: first.coordinate),
+                        title: "起点"
+                    )
+                )
             }
             if !followUserLocation, points.count >= 2, let last = points.last {
-                newAnnotations.append(TrackAnnotation(kind: .end, coordinate: last.coordinate, title: "终点"))
+                newAnnotations.append(
+                    TrackAnnotation(
+                        kind: .end,
+                        coordinate: ChinaCoordTransform.mapCoordinate(fromWGS84: last.coordinate),
+                        title: "终点"
+                    )
+                )
             }
             if milestoneInterval != .off {
                 let milestones = RouteMath.milestones(for: points, intervalMeters: milestoneInterval.rawValue)
                 for m in milestones {
-                    newAnnotations.append(TrackAnnotation(kind: .milestone(m.label), coordinate: m.coordinate))
+                    newAnnotations.append(
+                        TrackAnnotation(
+                            kind: .milestone(m.label),
+                            coordinate: ChinaCoordTransform.mapCoordinate(fromWGS84: m.coordinate)
+                        )
+                    )
                 }
             }
             for place in places {
                 newAnnotations.append(
                     TrackAnnotation(
                         kind: .placeVisit(place),
-                        coordinate: place.coordinate,
+                        coordinate: ChinaCoordTransform.mapCoordinate(fromWGS84: place.coordinate),
                         title: place.name,
                         subtitle: place.address
                     )
@@ -164,18 +215,45 @@ struct TrackMapView: UIViewRepresentable {
                 newAnnotations.append(
                     TrackAnnotation(
                         kind: .waypoint(wp),
-                        coordinate: wp.coordinate,
+                        coordinate: ChinaCoordTransform.mapCoordinate(fromWGS84: wp.coordinate),
                         title: wp.title,
                         subtitle: wp.note.isEmpty ? TrackFormatters.distance(wp.distanceOffset) : wp.note
                     )
                 )
             }
+            // Planned origin & destination are already GCJ-02 from MKLocalSearch
+            if let orig = plannedOrigin {
+                newAnnotations.append(
+                    TrackAnnotation(kind: .plannedOrigin(orig.name), coordinate: orig.coordinate, title: orig.name)
+                )
+            }
+            if let dest = plannedDestination {
+                newAnnotations.append(
+                    TrackAnnotation(kind: .plannedDestination(dest.name), coordinate: dest.coordinate, title: dest.name)
+                )
+            }
             mapView.addAnnotations(newAnnotations)
         }
 
+        // 4. Sync Ruler A / B and Chart Cursor Pins (converted to GCJ-02)
         syncRulerPin(kind: .rulerA, targetAnchor: anchorA, in: mapView, existing: &coord.rulerAAnnotation)
         syncRulerPin(kind: .rulerB, targetAnchor: anchorB, in: mapView, existing: &coord.rulerBAnnotation)
         syncRulerPin(kind: .chartCursor, targetAnchor: chartCursorAnchor, in: mapView, existing: &coord.chartCursorAnnotation)
+
+        // 5. Camera Controls
+        if coord.lastFitPlannedTrigger != fitPlannedRouteTrigger {
+            coord.lastFitPlannedTrigger = fitPlannedRouteTrigger
+            let allPlannedCoords = plannedRoutes.flatMap(\.coordinates)
+            if !allPlannedCoords.isEmpty, let rect = RouteMath.boundingMapRect(for: allPlannedCoords) {
+                let padding = UIEdgeInsets(top: 135, left: 48, bottom: 290, right: 48)
+                mapView.setVisibleMapRect(rect, edgePadding: padding, animated: true)
+                coord.hasPerformedInitialCameraMove = true
+            } else if let dest = plannedDestination {
+                let region = MKCoordinateRegion(center: dest.coordinate, latitudinalMeters: 1200, longitudinalMeters: 1200)
+                mapView.setRegion(region, animated: true)
+                coord.hasPerformedInitialCameraMove = true
+            }
+        }
 
         if coord.lastFitTrigger != fitRouteTrigger, points.count >= 2 {
             coord.lastFitTrigger = fitRouteTrigger
@@ -185,22 +263,38 @@ struct TrackMapView: UIViewRepresentable {
 
         if coord.lastRecenterTrigger != recenterUserTrigger {
             coord.lastRecenterTrigger = recenterUserTrigger
-            if let loc = userLocation ?? mapView.userLocation.location {
-                let region = MKCoordinateRegion(
-                    center: loc.coordinate,
-                    latitudinalMeters: 700,
-                    longitudinalMeters: 700
-                )
+            let targetCoord: CLLocationCoordinate2D?
+            if let mapUserLoc = mapView.userLocation.location {
+                targetCoord = mapUserLoc.coordinate
+            } else if let wgs = userLocation?.coordinate {
+                targetCoord = ChinaCoordTransform.mapCoordinate(fromWGS84: wgs)
+            } else {
+                targetCoord = nil
+            }
+            if let c = targetCoord {
+                let region = MKCoordinateRegion(center: c, latitudinalMeters: 700, longitudinalMeters: 700)
                 mapView.setRegion(region, animated: true)
                 coord.hasPerformedInitialCameraMove = true
             }
-        } else if followUserLocation, let latestCoord = points.last?.coordinate ?? userLocation?.coordinate {
-            if !coord.hasPerformedInitialCameraMove {
-                let region = MKCoordinateRegion(center: latestCoord, latitudinalMeters: 700, longitudinalMeters: 700)
-                mapView.setRegion(region, animated: false)
-                coord.hasPerformedInitialCameraMove = true
+        } else if followUserLocation && plannedDestination == nil {
+            let latestMapCoord: CLLocationCoordinate2D?
+            if let lastPt = points.last {
+                latestMapCoord = ChinaCoordTransform.mapCoordinate(fromWGS84: lastPt.coordinate)
+            } else if let mapUser = mapView.userLocation.location {
+                latestMapCoord = mapUser.coordinate
+            } else if let wgs = userLocation?.coordinate {
+                latestMapCoord = ChinaCoordTransform.mapCoordinate(fromWGS84: wgs)
             } else {
-                mapView.setCenter(latestCoord, animated: true)
+                latestMapCoord = nil
+            }
+            if let c = latestMapCoord {
+                if !coord.hasPerformedInitialCameraMove {
+                    let region = MKCoordinateRegion(center: c, latitudinalMeters: 700, longitudinalMeters: 700)
+                    mapView.setRegion(region, animated: false)
+                    coord.hasPerformedInitialCameraMove = true
+                } else {
+                    mapView.setCenter(c, animated: true)
+                }
             }
         }
     }
@@ -212,10 +306,11 @@ struct TrackMapView: UIViewRepresentable {
         existing: inout TrackAnnotation?
     ) {
         if let anchor = targetAnchor {
+            let displayCoord = ChinaCoordTransform.mapCoordinate(fromWGS84: anchor.coordinate)
             if let current = existing {
-                if abs(current.coordinate.latitude - anchor.latitude) > 1e-8 ||
-                    abs(current.coordinate.longitude - anchor.longitude) > 1e-8 {
-                    current.coordinate = anchor.coordinate
+                if abs(current.coordinate.latitude - displayCoord.latitude) > 1e-8 ||
+                    abs(current.coordinate.longitude - displayCoord.longitude) > 1e-8 {
+                    current.coordinate = displayCoord
                 }
             } else {
                 let title: String?
@@ -224,7 +319,7 @@ struct TrackMapView: UIViewRepresentable {
                 case .rulerB: title = "B 点"
                 default: title = nil
                 }
-                let ann = TrackAnnotation(kind: kind, coordinate: anchor.coordinate, title: title)
+                let ann = TrackAnnotation(kind: kind, coordinate: displayCoord, title: title)
                 existing = ann
                 mapView.addAnnotation(ann)
             }
@@ -235,9 +330,9 @@ struct TrackMapView: UIViewRepresentable {
     }
 
     private func fitRoute(points: [TrackPoint], in mapView: MKMapView, animated: Bool) {
-        let coords = points.map(\.coordinate)
+        let coords = points.map { ChinaCoordTransform.mapCoordinate(fromWGS84: $0.coordinate) }
         guard let rect = RouteMath.boundingMapRect(for: coords) else { return }
-        let padding = UIEdgeInsets(top: 110, left: 44, bottom: 250, right: 44)
+        let padding = UIEdgeInsets(top: 120, left: 44, bottom: 265, right: 44)
         mapView.setVisibleMapRect(rect, edgePadding: padding, animated: animated)
     }
 
@@ -268,12 +363,20 @@ struct TrackMapView: UIViewRepresentable {
         let anchorB: RouteAnchor?
     }
 
+    struct PlannedRenderKey: Equatable {
+        let routeIDs: [UUID]
+        let selectedIndex: Int
+        let routeColorKey: String
+    }
+
     struct AnnotationRenderKey: Equatable {
         let pointCount: Int
         let firstPointID: UUID?
         let lastPointID: UUID?
         let waypointIDs: [UUID]
         let placeSignature: [String]
+        let plannedOriginID: UUID?
+        let plannedDestID: UUID?
         let milestoneInterval: MilestoneInterval
         let showsEndMarker: Bool
     }
@@ -283,8 +386,10 @@ struct TrackMapView: UIViewRepresentable {
         var lastMapStyle: MapStyleOption?
         var lastShowMapPOIs: Bool?
         var lastRouteKey: RouteRenderKey?
+        var lastPlannedKey: PlannedRenderKey?
         var lastAnnotationKey: AnnotationRenderKey?
         var lastFitTrigger: Int = -1
+        var lastFitPlannedTrigger: Int = -1
         var lastRecenterTrigger: Int = -1
         var hasPerformedInitialCameraMove = false
 
@@ -298,8 +403,6 @@ struct TrackMapView: UIViewRepresentable {
 
         @objc func handleMapTap(_ gesture: UITapGestureRecognizer) {
             guard gesture.state == .ended,
-                  parent.rulerModeEnabled,
-                  parent.points.count >= 2,
                   let mapView = gesture.view as? MKMapView else {
                 return
             }
@@ -308,10 +411,37 @@ struct TrackMapView: UIViewRepresentable {
             if let hit = mapView.hitTest(tapPoint, with: nil), hit is MKAnnotationView {
                 return
             }
+
+            // 1. If alternate planned routes are shown, let user tap any route line on map to switch!
+            if parent.plannedRoutes.count > 1, !parent.rulerModeEnabled {
+                var bestIdx: Int?
+                var bestDist: CGFloat = 32.0
+                for (idx, route) in parent.plannedRoutes.enumerated() {
+                    let coords = route.coordinates
+                    guard coords.count >= 2 else { continue }
+                    let d = minScreenDistance(from: tapPoint, to: coords, in: mapView)
+                    if d < bestDist {
+                        bestDist = d
+                        bestIdx = idx
+                    }
+                }
+                if let chosen = bestIdx, chosen != parent.selectedPlannedRouteIndex {
+                    let generator = UIImpactFeedbackGenerator(style: .light)
+                    generator.impactOccurred()
+                    parent.onSelectPlannedRouteIndex?(chosen)
+                    return
+                }
+            }
+
+            // 2. Two-point Segment Ruler tap-to-snap (converts WGS-84 points to GCJ-02 screen space!)
+            guard parent.rulerModeEnabled, parent.points.count >= 2 else { return }
             if let snapped = RouteMath.closestAnchor(
                 toScreenPoint: tapPoint,
                 in: parent.points,
-                converter: { mapView.convert($0, toPointTo: mapView) },
+                converter: { wgsCoord in
+                    let mapCoord = ChinaCoordTransform.mapCoordinate(fromWGS84: wgsCoord)
+                    return mapView.convert(mapCoord, toPointTo: mapView)
+                },
                 maxHitRadius: 50.0
             ) {
                 let generator = UIImpactFeedbackGenerator(style: .medium)
@@ -320,9 +450,36 @@ struct TrackMapView: UIViewRepresentable {
             }
         }
 
+        private func minScreenDistance(
+            from tap: CGPoint,
+            to coords: [CLLocationCoordinate2D],
+            in mapView: MKMapView
+        ) -> CGFloat {
+            var bestSq = CGFloat.greatestFiniteMagnitude
+            var prev = mapView.convert(coords[0], toPointTo: mapView)
+            for i in 1..<coords.count {
+                let curr = mapView.convert(coords[i], toPointTo: mapView)
+                let dx = curr.x - prev.x
+                let dy = curr.y - prev.y
+                let lenSq = dx * dx + dy * dy
+                let t: CGFloat = lenSq > 1e-6
+                    ? min(1, max(0, ((tap.x - prev.x) * dx + (tap.y - prev.y) * dy) / lenSq))
+                    : 0
+                let px = prev.x + t * dx
+                let py = prev.y + t * dy
+                let dSq = (tap.x - px) * (tap.x - px) + (tap.y - py) * (tap.y - py)
+                if dSq < bestSq { bestSq = dSq }
+                prev = curr
+            }
+            return sqrt(bestSq)
+        }
+
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
             if let routeOverlay = overlay as? TrackRouteOverlay {
                 return TrackRouteOverlayRenderer(routeOverlay: routeOverlay)
+            }
+            if let plannedOverlay = overlay as? PlannedRoutesOverlay {
+                return PlannedRoutesOverlayRenderer(plannedOverlay: plannedOverlay)
             }
             return MKOverlayRenderer(overlay: overlay)
         }
@@ -337,6 +494,8 @@ struct TrackMapView: UIViewRepresentable {
             case .milestone: reuseID = "ann.milestone"
             case .waypoint: reuseID = "ann.waypoint"
             case .placeVisit: reuseID = "ann.place"
+            case .plannedOrigin: reuseID = "ann.planOrigin"
+            case .plannedDestination: reuseID = "ann.planDest"
             case .rulerA: reuseID = "ann.rulerA"
             case .rulerB: reuseID = "ann.rulerB"
             case .chartCursor: reuseID = "ann.cursor"
@@ -379,6 +538,16 @@ struct TrackMapView: UIViewRepresentable {
                 view.image = TrackAnnotationBadgeFactory.placeVisitPill(name: place.name)
                 view.displayPriority = .defaultHigh
                 view.zPriority = MKAnnotationViewZPriority(rawValue: 750)
+
+            case .plannedOrigin(let name):
+                view.image = TrackAnnotationBadgeFactory.destinationBadge(name: "起·\(name)", isOrigin: true)
+                view.displayPriority = .required
+                view.zPriority = MKAnnotationViewZPriority(rawValue: 850)
+
+            case .plannedDestination(let name):
+                view.image = TrackAnnotationBadgeFactory.destinationBadge(name: "终·\(name)", isOrigin: false)
+                view.displayPriority = .required
+                view.zPriority = MKAnnotationViewZPriority(rawValue: 860)
 
             case .waypoint(let wp):
                 view.image = TrackAnnotationBadgeFactory.waypointPin(hasPhoto: wp.photoFileName != nil)
@@ -446,11 +615,13 @@ struct TrackMapView: UIViewRepresentable {
 
             if newState == .ending || newState == .canceling {
                 view.setDragState(.none, animated: true)
+                // Convert dragged GCJ-02 map pin coordinate back to WGS-84 before snapping to route
+                let wgsCoord = ChinaCoordTransform.gcj02ToWgs84(trackAnn.coordinate)
                 if let snapped = RouteMath.closestAnchor(
-                    toCoordinate: trackAnn.coordinate,
+                    toCoordinate: wgsCoord,
                     in: parent.points
                 ) {
-                    trackAnn.coordinate = snapped.coordinate
+                    trackAnn.coordinate = ChinaCoordTransform.mapCoordinate(fromWGS84: snapped.coordinate)
                     let generator = UIImpactFeedbackGenerator(style: .light)
                     generator.impactOccurred()
                     parent.onDragRulerAnchor?(isA, snapped)

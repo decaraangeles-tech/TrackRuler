@@ -76,8 +76,9 @@ final class LocationTrackingManager {
     private var lastGeocodeDate: Date = .distantPast
     private var lastGeocodeLocation: CLLocation?
 
-    // Dwell detection for automatic place visits when CLVisit hasn't fired yet
+    // Dwell detection using averaged high-precision GPS centroid
     private var dwellAnchorLocation: CLLocation?
+    private var dwellSamples: [CLLocation] = []
     private var dwellStartDate: Date?
     private var dwellRecordedForAnchor: Bool = false
 
@@ -423,50 +424,91 @@ final class LocationTrackingManager {
         let arrival = (visit.arrivalDate == .distantPast) ? Date() : visit.arrivalDate
         let departure: Date? = (visit.departureDate == .distantFuture) ? nil : visit.departureDate
 
+        // Ignore coarse Wi-Fi/cell CLVisit coordinates when we have a more accurate live GPS coordinate nearby
+        var chosenCoord = visit.coordinate
+        if visit.horizontalAccuracy > 65 {
+            if let live = latestLocation, live.horizontalAccuracy >= 0, live.horizontalAccuracy <= 35 {
+                let visitLoc = CLLocation(latitude: visit.coordinate.latitude, longitude: visit.coordinate.longitude)
+                if live.distance(from: visitLoc) <= 250 {
+                    chosenCoord = live.coordinate
+                } else {
+                    return
+                }
+            } else if visit.horizontalAccuracy > 150 {
+                return
+            }
+        }
+
         let dayKey = DayKeyHelper.key(for: arrival)
         if dayKey != currentDayKey {
             ensureDayRolloverIfNeeded()
         }
 
         addOrUpdatePlaceVisit(
-            coordinate: visit.coordinate,
+            coordinate: chosenCoord,
             arrivalDate: arrival,
             departureDate: departure
         )
     }
 
     private func checkDwellVisit(at location: CLLocation) {
-        guard location.horizontalAccuracy >= 0 && location.horizontalAccuracy <= 65 else { return }
+        guard location.horizontalAccuracy >= 0 && location.horizontalAccuracy <= 45 else { return }
 
         guard let anchor = dwellAnchorLocation, let start = dwellStartDate else {
             dwellAnchorLocation = location
+            dwellSamples = [location]
             dwellStartDate = location.timestamp
             dwellRecordedForAnchor = false
             return
         }
 
         let dist = location.distance(from: anchor)
-        if dist <= 80 {
+        if dist <= 75 {
+            // Collect accurate samples to compute a rock-solid centroid coordinate
+            if location.horizontalAccuracy <= 30 {
+                dwellSamples.append(location)
+                if dwellSamples.count > 30 {
+                    dwellSamples.removeFirst()
+                }
+            }
             let stayed = location.timestamp.timeIntervalSince(start)
             let requiredSeconds = TimeInterval(max(1, dwellThresholdMinutes) * 60)
             if stayed >= requiredSeconds && !dwellRecordedForAnchor {
                 dwellRecordedForAnchor = true
+                let bestCoord = computeDwellCentroid(fallback: anchor.coordinate)
                 addOrUpdatePlaceVisit(
-                    coordinate: anchor.coordinate,
+                    coordinate: bestCoord,
                     arrivalDate: start,
                     departureDate: nil
                 )
             }
         } else {
-            // User moved away -> close latest open place visit if nearby
             if dwellRecordedForAnchor, let idx = todayPlaces.indices.last, todayPlaces[idx].departureDate == nil {
                 todayPlaces[idx].departureDate = location.timestamp
                 flushTodayRecordToStore()
             }
             dwellAnchorLocation = location
+            dwellSamples = [location]
             dwellStartDate = location.timestamp
             dwellRecordedForAnchor = false
         }
+    }
+
+    private func computeDwellCentroid(fallback: CLLocationCoordinate2D) -> CLLocationCoordinate2D {
+        guard !dwellSamples.isEmpty else { return fallback }
+        // Weight higher-precision GPS samples more strongly
+        var sumLat = 0.0
+        var sumLon = 0.0
+        var sumWeight = 0.0
+        for sample in dwellSamples {
+            let acc = max(3.0, sample.horizontalAccuracy)
+            let w = 1.0 / (acc * acc)
+            sumLat += sample.coordinate.latitude * w
+            sumLon += sample.coordinate.longitude * w
+            sumWeight += w
+        }
+        guard sumWeight > 0 else { return fallback }
+        return CLLocationCoordinate2D(latitude: sumLat / sumWeight, longitude: sumLon / sumWeight)
     }
 
     private func addOrUpdatePlaceVisit(
@@ -474,7 +516,6 @@ final class LocationTrackingManager {
         arrivalDate: Date,
         departureDate: Date?
     ) {
-        // Avoid duplicating visits within 100m of the most recent recorded place
         if let lastIdx = todayPlaces.indices.last {
             let dist = RouteMath.haversineDistance(from: todayPlaces[lastIdx].coordinate, to: coordinate)
             if dist < 100 {
@@ -486,9 +527,11 @@ final class LocationTrackingManager {
             }
         }
 
+        // Immediately seed with known live place name if available so it never stays generic
+        let initialName = (currentPlaceName != "定位中..." && !currentPlaceName.isEmpty) ? currentPlaceName : "停留位置"
         let newVisit = PlaceVisit(
-            name: "已停留地点",
-            address: String(format: "%.4f, %.4f", coordinate.latitude, coordinate.longitude),
+            name: initialName,
+            address: String(format: "%.5f, %.5f", coordinate.latitude, coordinate.longitude),
             latitude: coordinate.latitude,
             longitude: coordinate.longitude,
             arrivalDate: arrivalDate,
@@ -500,7 +543,9 @@ final class LocationTrackingManager {
 
         let visitID = newVisit.id
         let clLoc = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
-        geocoder.reverseGeocodeLocation(clLoc, preferredLocale: Locale(identifier: "zh_CN")) { [weak self] placemarks, _ in
+        // Use a dedicated CLGeocoder instance per place so it never gets canceled by live currentPlaceName lookups!
+        let visitGeocoder = CLGeocoder()
+        visitGeocoder.reverseGeocodeLocation(clLoc, preferredLocale: Locale(identifier: "zh_CN")) { [weak self] placemarks, _ in
             guard let self, let pm = placemarks?.first else { return }
             let placeName = Self.formatPlaceName(pm)
             let address = Self.formatPlaceAddress(pm)

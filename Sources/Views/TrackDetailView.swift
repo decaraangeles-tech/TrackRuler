@@ -97,7 +97,22 @@ struct TrackDetailView: View {
             .padding(.top, 6)
             .padding(.bottom, 28)
         }
-        .background(theme.pageBackground)
+        .background {
+            ZStack {
+                theme.pageBackground.ignoresSafeArea()
+                Circle()
+                    .fill(theme.accent.opacity(0.16))
+                    .frame(width: 280, height: 280)
+                    .blur(radius: 70)
+                    .offset(x: 120, y: -140)
+                Circle()
+                    .fill(FreshPalette.lavender.opacity(0.12))
+                    .frame(width: 260, height: 260)
+                    .blur(radius: 70)
+                    .offset(x: -120, y: 220)
+            }
+            .ignoresSafeArea()
+        }
         .navigationTitle(record.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -418,11 +433,7 @@ struct TrackDetailView: View {
             }
         }
         .padding(16)
-        .background(theme.cardBackground, in: RoundedRectangle(cornerRadius: 20))
-        .overlay(
-            RoundedRectangle(cornerRadius: 20)
-                .stroke(theme.accent.opacity(0.24), lineWidth: 1)
-        )
+        .jellyGlass(theme: theme, cornerRadius: 22)
     }
 
     private func segmentMiniStat(icon: String, title: String, value: String, tint: Color) -> some View {
@@ -445,7 +456,7 @@ struct TrackDetailView: View {
             Spacer(minLength: 0)
         }
         .padding(9)
-        .background(theme.subtleSurface, in: RoundedRectangle(cornerRadius: 12))
+        .jellyInnerWell(theme: theme, cornerRadius: 13)
     }
 
     // MARK: - Visited Places Timeline
@@ -509,8 +520,7 @@ struct TrackDetailView: View {
             }
         }
         .padding(16)
-        .background(theme.cardBackground, in: RoundedRectangle(cornerRadius: 20))
-        .overlay(RoundedRectangle(cornerRadius: 20).stroke(theme.hairline, lineWidth: 1))
+        .jellyGlass(theme: theme, cornerRadius: 22)
     }
 
     // MARK: - Summary Grid
@@ -552,8 +562,7 @@ struct TrackDetailView: View {
             }
         }
         .padding(16)
-        .background(theme.cardBackground, in: RoundedRectangle(cornerRadius: 20))
-        .overlay(RoundedRectangle(cornerRadius: 20).stroke(theme.hairline, lineWidth: 1))
+        .jellyGlass(theme: theme, cornerRadius: 22)
     }
 
     private func summaryCard(title: String, value: String) -> some View {
@@ -568,7 +577,7 @@ struct TrackDetailView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
-        .background(theme.subtleSurface, in: RoundedRectangle(cornerRadius: 12))
+        .jellyInnerWell(theme: theme, cornerRadius: 13)
     }
 
     // MARK: - Waypoints & Notes
@@ -614,8 +623,7 @@ struct TrackDetailView: View {
             }
         }
         .padding(16)
-        .background(theme.cardBackground, in: RoundedRectangle(cornerRadius: 20))
-        .overlay(RoundedRectangle(cornerRadius: 20).stroke(theme.hairline, lineWidth: 1))
+        .jellyGlass(theme: theme, cornerRadius: 22)
     }
 
     private var notesSection: some View {
@@ -628,8 +636,7 @@ struct TrackDetailView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
-        .background(theme.cardBackground, in: RoundedRectangle(cornerRadius: 20))
-        .overlay(RoundedRectangle(cornerRadius: 20).stroke(theme.hairline, lineWidth: 1))
+        .jellyGlass(theme: theme, cornerRadius: 22)
     }
 
     // MARK: - Sheets
@@ -717,7 +724,22 @@ struct TrackDetailView: View {
                 }
             }
             .padding(.vertical)
-            .background(theme.pageBackground)
+            .background {
+            ZStack {
+                theme.pageBackground.ignoresSafeArea()
+                Circle()
+                    .fill(theme.accent.opacity(0.16))
+                    .frame(width: 280, height: 280)
+                    .blur(radius: 70)
+                    .offset(x: 120, y: -140)
+                Circle()
+                    .fill(FreshPalette.lavender.opacity(0.12))
+                    .frame(width: 260, height: 260)
+                    .blur(radius: 70)
+                    .offset(x: -120, y: 220)
+            }
+            .ignoresSafeArea()
+        }
             .navigationTitle("每日足迹海报")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

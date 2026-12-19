@@ -7,15 +7,17 @@ struct RecordTabView: View {
     @Query(sort: \TrackRecord.startDate, order: .reverse) private var allRecords: [TrackRecord]
     @Bindable var tracker: LocationTrackingManager
 
+    @State private var routeSearch = RouteSearchService()
+
     @State private var mapStyle: MapStyleOption = .standard
     @State private var colorMode: RouteColorMode = .solid
     @State private var followUser: Bool = true
     @State private var recenterTrigger: Int = 0
     @State private var fitTrigger: Int = 0
+    @State private var fitPlannedTrigger: Int = 0
 
     // Day Swipe Navigation (0 = Today, -1 = Yesterday, -2 = 2 days ago...)
     @State private var selectedDayOffset: Int = 0
-    @State private var cardDragOffsetX: CGFloat = 0
 
     // Live Two-Point Segment Ruler on whichever day is currently viewed
     @State private var rulerEnabled: Bool = false
@@ -23,6 +25,7 @@ struct RecordTabView: View {
     @State private var anchorB: RouteAnchor?
 
     // Sheets & Alerts
+    @State private var activeSearchTarget: PlaceSearchTarget?
     @State private var showAddWaypoint: Bool = false
     @State private var showSettingsSheet: Bool = false
     @State private var showThemeSheet: Bool = false
@@ -31,33 +34,25 @@ struct RecordTabView: View {
     @State private var showClearTodayAlert: Bool = false
     @State private var detailRecordToOpen: TrackRecord?
 
-    // MARK: - Active Day Computed Data
+    // MARK: - Day Lookup Helpers
 
-    private var isViewingToday: Bool {
-        selectedDayOffset == 0
+    private func date(forOffset offset: Int) -> Date {
+        Calendar.current.date(byAdding: .day, value: offset, to: Date()) ?? Date()
     }
 
-    private var displayedDate: Date {
-        Calendar.current.date(byAdding: .day, value: selectedDayOffset, to: Date()) ?? Date()
-    }
-
-    private var displayedDayKey: String {
-        DayKeyHelper.key(for: displayedDate)
-    }
-
-    private var displayedHistoricalRecord: TrackRecord? {
-        guard !isViewingToday else { return nil }
+    private func historicalRecord(forOffset offset: Int) -> TrackRecord? {
+        guard offset < 0 else { return nil }
+        let key = DayKeyHelper.key(for: date(forOffset: offset))
         return allRecords.first { record in
             let recordKey = record.dayKey.isEmpty ? DayKeyHelper.key(for: record.startDate) : record.dayKey
-            return recordKey == displayedDayKey && (record.pointCount >= 2 || !record.decodedPlaces().isEmpty)
+            return recordKey == key && (record.pointCount >= 2 || !record.decodedPlaces().isEmpty)
         }
     }
 
-    /// Nearest earlier recorded day when swiping onto an empty calendar day.
-    private var previousRecordedDayOffset: Int? {
+    private func previousRecordedDayOffset(before offset: Int) -> Int? {
         let cal = Calendar.current
         let todayStart = cal.startOfDay(for: Date())
-        let currentViewingStart = cal.startOfDay(for: displayedDate)
+        let currentViewingStart = cal.startOfDay(for: date(forOffset: offset))
         let earlier = allRecords.filter {
             ($0.pointCount >= 2 || !$0.decodedPlaces().isEmpty) &&
             cal.startOfDay(for: $0.startDate) < currentViewingStart
@@ -67,28 +62,26 @@ struct RecordTabView: View {
         return cal.dateComponents([.day], from: todayStart, to: targetStart).day
     }
 
+    private var isViewingToday: Bool { selectedDayOffset == 0 }
+
     private var displayedPoints: [TrackPoint] {
-        isViewingToday ? tracker.todayPoints : (displayedHistoricalRecord?.decodedPoints() ?? [])
+        isViewingToday ? tracker.todayPoints : (historicalRecord(forOffset: selectedDayOffset)?.decodedPoints() ?? [])
     }
 
     private var displayedWaypoints: [TrackWaypoint] {
-        isViewingToday ? tracker.todayWaypoints : (displayedHistoricalRecord?.decodedWaypoints() ?? [])
+        isViewingToday ? tracker.todayWaypoints : (historicalRecord(forOffset: selectedDayOffset)?.decodedWaypoints() ?? [])
     }
 
     private var displayedPlaces: [PlaceVisit] {
-        isViewingToday ? tracker.todayPlaces : (displayedHistoricalRecord?.decodedPlaces() ?? [])
+        isViewingToday ? tracker.todayPlaces : (historicalRecord(forOffset: selectedDayOffset)?.decodedPlaces() ?? [])
     }
 
     private var displayedDistance: Double {
-        isViewingToday ? tracker.totalDistance : (displayedHistoricalRecord?.totalDistance ?? 0)
-    }
-
-    private var displayedMovingDuration: TimeInterval {
-        isViewingToday ? tracker.movingDuration : (displayedHistoricalRecord?.movingDuration ?? 0)
+        isViewingToday ? tracker.totalDistance : (historicalRecord(forOffset: selectedDayOffset)?.totalDistance ?? 0)
     }
 
     private var displayedActivityMode: ActivityMode {
-        isViewingToday ? .daily : (displayedHistoricalRecord?.activityMode ?? .daily)
+        isViewingToday ? .daily : (historicalRecord(forOffset: selectedDayOffset)?.activityMode ?? .daily)
     }
 
     private var activeTotalDistance: Double {
@@ -134,12 +127,17 @@ struct RecordTabView: View {
                     milestoneInterval: displayedDistance >= 1000 ? .oneKm : .off,
                     appearanceMode: theme.appearanceMode,
                     showsUserLocation: isViewingToday && !tracker.isSimulating,
-                    followUserLocation: isViewingToday && followUser && !rulerEnabled,
+                    followUserLocation: isViewingToday && followUser && !rulerEnabled && !routeSearch.hasActivePlan,
                     userLocation: tracker.latestLocation,
                     rulerModeEnabled: rulerEnabled,
                     anchorA: rulerEnabled ? anchorA : nil,
                     anchorB: rulerEnabled ? anchorB : nil,
                     chartCursorAnchor: nil,
+                    plannedOrigin: routeSearch.originPlace,
+                    plannedDestination: routeSearch.destinationPlace,
+                    plannedRoutes: routeSearch.routeOptions,
+                    selectedPlannedRouteIndex: routeSearch.selectedRouteIndex,
+                    fitPlannedRouteTrigger: fitPlannedTrigger,
                     fitRouteTrigger: fitTrigger,
                     recenterUserTrigger: recenterTrigger,
                     onTapRouteAnchor: { snapped in
@@ -154,6 +152,11 @@ struct RecordTabView: View {
                     onSelectPlace: { place in
                         selectedPlace = place
                     },
+                    onSelectPlannedRouteIndex: { idx in
+                        withAnimation(.spring(response: 0.4, dampingFraction: 0.6)) {
+                            routeSearch.selectedRouteIndex = idx
+                        }
+                    },
                     onUserPannedMap: {
                         if followUser { followUser = false }
                     }
@@ -161,21 +164,65 @@ struct RecordTabView: View {
                 .ignoresSafeArea(edges: .top)
 
                 VStack(spacing: 10) {
-                    topBar
-                    if rulerEnabled {
-                        dayRulerBanner
-                            .transition(.move(edge: .top).combined(with: .opacity))
+                    // Top Search Bar + Status + Floating Jelly Controls
+                    VStack(spacing: 10) {
+                        searchBarPill
+                        topControlsRow
+                        if rulerEnabled {
+                            dayRulerBanner
+                                .transition(.scale(scale: 0.94).combined(with: .opacity))
+                        }
                     }
+                    .padding(.horizontal, 14)
+                    .padding(.top, 6)
+
                     Spacer()
-                    daySwipeCard
+
+                    // Bottom Area: Route Planner Panel OR Peeking Jelly Day Carousel!
+                    if routeSearch.hasActivePlan {
+                        plannedRouteJellyPanel
+                            .padding(.horizontal, 14)
+                            .padding(.bottom, 10)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    } else {
+                        JellyDayCarousel(
+                            selectedDayOffset: selectedDayOffset,
+                            onSwitchDay: { newOffset in
+                                switchDay(to: newOffset)
+                            },
+                            cardBuilder: { offset in
+                                dayCardView(forOffset: offset)
+                            }
+                        )
+                        .padding(.bottom, 10)
+                    }
                 }
-                .padding(.horizontal, 14)
-                .padding(.top, 8)
-                .padding(.bottom, 12)
             }
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(item: $detailRecordToOpen) { record in
                 TrackDetailView(record: record)
+            }
+        }
+        .sheet(item: $activeSearchTarget) { target in
+            PlaceSearchSheet(
+                searchService: routeSearch,
+                target: target,
+                userWGS84: tracker.latestLocation?.coordinate
+            ) { chosenPlace in
+                if target == .destination {
+                    routeSearch.destinationPlace = chosenPlace
+                } else {
+                    routeSearch.originPlace = chosenPlace
+                }
+                followUser = false
+                resetRuler()
+                routeSearch.calculateRoutes(userWGS84: tracker.latestLocation?.coordinate)
+                fitPlannedTrigger += 1
+            }
+        }
+        .onChange(of: routeSearch.routeOptions.count) { _, newCount in
+            if newCount > 0 {
+                fitPlannedTrigger += 1
             }
         }
         .sheet(isPresented: $showAddWaypoint) {
@@ -206,9 +253,57 @@ struct RecordTabView: View {
         }
     }
 
-    // MARK: - Top Bar
+    // MARK: - Top Jelly Search Bar (搜索地名、规划路线)
 
-    private var topBar: some View {
+    private var searchBarPill: some View {
+        HStack(spacing: 10) {
+            Button {
+                activeSearchTarget = .destination
+            } label: {
+                HStack(spacing: 9) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(theme.accent)
+
+                    if let dest = routeSearch.destinationPlace {
+                        let originName = routeSearch.originPlace?.name ?? "我的位置"
+                        Text("\(originName) → \(dest.name)")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                    } else {
+                        Text("搜索地名、规划路线与距离…")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                }
+            }
+            .buttonStyle(.plain)
+
+            if routeSearch.hasActivePlan {
+                Button {
+                    withAnimation(.spring(response: 0.4, dampingFraction: 0.65)) {
+                        routeSearch.clearPlan()
+                        followUser = isViewingToday
+                    }
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.body)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .jellyCapsule(theme: theme)
+    }
+
+    // MARK: - Status & Floating Controls Row
+
+    private var topControlsRow: some View {
         HStack(alignment: .top) {
             if isViewingToday {
                 Button {
@@ -227,12 +322,10 @@ struct RecordTabView: View {
                             .lineLimit(1)
                     }
                     .padding(.horizontal, 13)
-                    .padding(.vertical, 9)
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .overlay(Capsule().stroke(theme.hairline, lineWidth: 1))
-                    .shadow(color: .black.opacity(0.06), radius: 8, y: 2)
+                    .padding(.vertical, 8)
+                    .jellyCapsule(theme: theme)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(JellyPressStyle())
             } else {
                 Button {
                     switchDay(to: 0)
@@ -244,27 +337,23 @@ struct RecordTabView: View {
                             .font(.caption.weight(.semibold))
                     }
                     .padding(.horizontal, 13)
-                    .padding(.vertical, 9)
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .overlay(Capsule().stroke(theme.accent.opacity(0.35), lineWidth: 1))
-                    .shadow(color: .black.opacity(0.06), radius: 8, y: 2)
+                    .padding(.vertical, 8)
+                    .jellyCapsule(theme: theme)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(JellyPressStyle())
             }
 
             Spacer()
 
-            // Right Floating Icon Column
-            VStack(spacing: 8) {
-                // Multi-color Theme & Route Color & POI Customizer
+            // Right Floating Jelly Icon Column
+            VStack(spacing: 9) {
                 Button {
                     showThemeSheet = true
                 } label: {
                     floatingCircle("paintpalette.fill", tint: theme.accent)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(JellyPressStyle())
 
-                // Quick Map Style + POI Toggle + Route Mode Menu
                 Menu {
                     Picker("地图图层", selection: $mapStyle) {
                         ForEach(MapStyleOption.allCases) { style in
@@ -288,7 +377,7 @@ struct RecordTabView: View {
                     Button {
                         showThemeSheet = true
                     } label: {
-                        Label("自定义路线颜色与主题…", systemImage: "paintpalette")
+                        Label("外观主题与路线颜色…", systemImage: "paintpalette")
                     }
                 } label: {
                     floatingCircle("map")
@@ -301,19 +390,19 @@ struct RecordTabView: View {
                     } label: {
                         floatingCircle(followUser ? "location.fill" : "location", active: followUser)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(JellyPressStyle())
                 } else if displayedPoints.count >= 2 {
                     Button {
                         fitTrigger += 1
                     } label: {
                         floatingCircle("arrow.up.left.and.arrow.down.right")
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(JellyPressStyle())
                 }
 
-                if displayedPoints.count >= 2 {
+                if displayedPoints.count >= 2 && !routeSearch.hasActivePlan {
                     Button {
-                        withAnimation(.snappy) {
+                        withAnimation(.spring(response: 0.4, dampingFraction: 0.62)) {
                             rulerEnabled.toggle()
                             if !rulerEnabled {
                                 anchorA = nil
@@ -325,7 +414,7 @@ struct RecordTabView: View {
                     } label: {
                         floatingCircle("ruler", active: rulerEnabled)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(JellyPressStyle())
                 }
 
                 Button {
@@ -333,7 +422,7 @@ struct RecordTabView: View {
                 } label: {
                     floatingCircle("slider.horizontal.3")
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(JellyPressStyle())
             }
         }
     }
@@ -342,13 +431,8 @@ struct RecordTabView: View {
         Image(systemName: systemName)
             .font(.system(size: 15, weight: .semibold))
             .foregroundStyle(active ? .white : (tint ?? .primary))
-            .frame(width: 40, height: 40)
-            .background(
-                active ? AnyShapeStyle(theme.accent) : AnyShapeStyle(.ultraThinMaterial),
-                in: Circle()
-            )
-            .overlay(Circle().stroke(theme.hairline, lineWidth: active ? 0 : 1))
-            .shadow(color: .black.opacity(0.07), radius: 6, y: 2)
+            .frame(width: 42, height: 42)
+            .jellyCircle(theme: theme, active: active)
     }
 
     private var statusDotColor: Color {
@@ -358,6 +442,189 @@ struct RecordTabView: View {
         case .pausedByUser: return FreshPalette.apricot
         case .needsPermission: return .red
         }
+    }
+
+    // MARK: - Planned Route Selection & Distance Jelly Panel
+
+    private var plannedRouteJellyPanel: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            // Origin <-> Destination bar
+            HStack(spacing: 8) {
+                Button {
+                    activeSearchTarget = .origin
+                } label: {
+                    HStack(spacing: 5) {
+                        Circle().fill(theme.accent).frame(width: 7, height: 7)
+                        Text(routeSearch.originPlace?.name ?? "我的位置")
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .jellyInnerWell(theme: theme, cornerRadius: 12)
+                }
+                .buttonStyle(JellyPressStyle())
+
+                Button {
+                    routeSearch.swapOriginAndDestination(userWGS84: tracker.latestLocation?.coordinate)
+                } label: {
+                    Image(systemName: "arrow.left.arrow.right")
+                        .font(.caption.bold())
+                        .foregroundStyle(theme.accent)
+                        .frame(width: 28, height: 28)
+                        .jellyCircle(theme: theme)
+                }
+                .buttonStyle(JellyPressStyle())
+
+                Button {
+                    activeSearchTarget = .destination
+                } label: {
+                    HStack(spacing: 5) {
+                        Circle().fill(FreshPalette.apricot).frame(width: 7, height: 7)
+                        Text(routeSearch.destinationPlace?.name ?? "选择终点")
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .jellyInnerWell(theme: theme, cornerRadius: 12)
+                }
+                .buttonStyle(JellyPressStyle())
+
+                Spacer()
+
+                Button {
+                    withAnimation(.spring(response: 0.4, dampingFraction: 0.65)) {
+                        routeSearch.clearPlan()
+                        followUser = isViewingToday
+                    }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption.bold())
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 28)
+                        .jellyCircle(theme: theme)
+                }
+                .buttonStyle(JellyPressStyle())
+            }
+
+            // Transport Mode Switcher (驾车 / 步行 / 公交)
+            HStack(spacing: 8) {
+                ForEach(RouteTransportMode.allCases) { mode in
+                    let isSelected = routeSearch.transportMode == mode
+                    Button {
+                        withAnimation(.spring(response: 0.36, dampingFraction: 0.6)) {
+                            routeSearch.transportMode = mode
+                        }
+                        routeSearch.calculateRoutes(userWGS84: tracker.latestLocation?.coordinate)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: mode.systemImage)
+                                .font(.caption)
+                            Text(mode.displayName)
+                                .font(.caption.weight(.semibold))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .foregroundStyle(isSelected ? .white : .primary)
+                        .jellyCapsule(theme: theme, active: isSelected)
+                    }
+                    .buttonStyle(JellyPressStyle())
+                }
+            }
+
+            // Route Options & Distance Cards
+            if routeSearch.isCalculatingRoutes {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text("正在规划路线与距离…")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
+            } else if let err = routeSearch.routeErrorMessage {
+                Text(err)
+                    .font(.caption)
+                    .foregroundStyle(FreshPalette.apricot)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .jellyInnerWell(theme: theme, cornerRadius: 14)
+            } else if !routeSearch.routeOptions.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        ForEach(Array(routeSearch.routeOptions.enumerated()), id: \.element.id) { idx, option in
+                            let selected = idx == routeSearch.selectedRouteIndex
+                            Button {
+                                withAnimation(.spring(response: 0.38, dampingFraction: 0.58)) {
+                                    routeSearch.selectedRouteIndex = idx
+                                }
+                            } label: {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(spacing: 5) {
+                                        Text(idx == 0 ? "推荐方案" : "备选方案 \(idx + 1)")
+                                            .font(.caption2.weight(.bold))
+                                            .foregroundStyle(selected ? .white.opacity(0.9) : theme.accent)
+                                        Spacer()
+                                        if selected {
+                                            Image(systemName: "checkmark.circle.fill")
+                                                .font(.caption)
+                                                .foregroundStyle(.white)
+                                        }
+                                    }
+
+                                    Text(TrackFormatters.distance(option.distanceMeters))
+                                        .font(.title3.monospacedDigit().bold())
+                                        .foregroundStyle(selected ? .white : .primary)
+
+                                    Text("约 \(TrackFormatters.dwellSummary(option.expectedTravelTime)) · \(option.name)")
+                                        .font(.caption2)
+                                        .foregroundStyle(selected ? .white.opacity(0.85) : .secondary)
+                                        .lineLimit(1)
+                                }
+                                .frame(width: 158, alignment: .leading)
+                                .padding(12)
+                                .background {
+                                    if selected {
+                                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                            .fill(theme.heroGradient)
+                                    } else {
+                                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                            .fill(Color.clear)
+                                            .jellyInnerWell(theme: theme, cornerRadius: 18)
+                                    }
+                                }
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                        .strokeBorder(
+                                            selected ? Color.white.opacity(0.55) : Color.clear,
+                                            lineWidth: 1.2
+                                        )
+                                }
+                            }
+                            .buttonStyle(JellyPressStyle())
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+
+                if let active = routeSearch.selectedRoute {
+                    HStack {
+                        Text("已选路线精确距离：\(TrackFormatters.distanceDetailed(active.distanceMeters))")
+                            .font(.caption.monospacedDigit().weight(.medium))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("全览路线") {
+                            fitPlannedTrigger += 1
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(theme.accent)
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .jellyGlass(theme: theme, cornerRadius: 28)
     }
 
     // MARK: - Floating Two-Point Segment Ruler Banner
@@ -385,7 +652,7 @@ struct RecordTabView: View {
                     .foregroundStyle(theme.accent)
                 }
                 Button("完成") {
-                    withAnimation {
+                    withAnimation(.spring(response: 0.36, dampingFraction: 0.65)) {
                         resetRuler()
                     }
                 }
@@ -419,35 +686,30 @@ struct RecordTabView: View {
             }
         }
         .padding(14)
-        .background(theme.cardBackground.opacity(0.95), in: RoundedRectangle(cornerRadius: 20))
-        .overlay(RoundedRectangle(cornerRadius: 20).stroke(theme.accent.opacity(0.28), lineWidth: 1))
-        .shadow(color: .black.opacity(0.08), radius: 10, y: 3)
+        .jellyGlass(theme: theme, cornerRadius: 22)
     }
 
-    // MARK: - Bottom Swipeable Day Card (左滑切换前一天路线!)
+    // MARK: - Jelly Glass Day Card (Used Inside Peeking JellyDayCarousel!)
 
-    private var daySwipeCard: some View {
-        VStack(alignment: .leading, spacing: 13) {
-            // Swipe Hint & Date Switcher Row
+    private func dayCardView(forOffset offset: Int) -> some View {
+        let isToday = (offset == 0)
+        let cardDate = date(forOffset: offset)
+        let record = historicalRecord(forOffset: offset)
+        let cardDistance = isToday ? tracker.totalDistance : (record?.totalDistance ?? 0)
+        let cardDuration = isToday ? tracker.movingDuration : (record?.movingDuration ?? 0)
+        let cardPlaces = isToday ? tracker.todayPlaces : (record?.decodedPlaces() ?? [])
+
+        return VStack(alignment: .leading, spacing: 12) {
+            // Header: Date + Live Place / Swipe Hint + Switch
             HStack(spacing: 8) {
-                Button {
-                    switchDay(to: selectedDayOffset - 1)
-                } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.caption.bold())
-                        .foregroundStyle(theme.accent)
-                        .frame(width: 28, height: 28)
-                        .background(theme.subtleSurface, in: Circle())
-                }
-                .buttonStyle(.plain)
-
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
-                        Text(DayKeyHelper.friendlyDayTitle(for: displayedDate))
+                        Text(DayKeyHelper.friendlyDayTitle(for: cardDate))
                             .font(.headline.weight(.semibold))
-                        if isViewingToday {
+                            .lineLimit(1)
+                        if isToday {
                             Text("今天")
-                                .font(.caption2.weight(.semibold))
+                                .font(.caption2.weight(.bold))
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 2)
                                 .foregroundStyle(.white)
@@ -456,7 +718,7 @@ struct RecordTabView: View {
                     }
 
                     HStack(spacing: 5) {
-                        if isViewingToday {
+                        if isToday {
                             Image(systemName: "location.north.circle.fill")
                                 .font(.caption2)
                                 .foregroundStyle(theme.accent)
@@ -465,58 +727,48 @@ struct RecordTabView: View {
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         } else {
-                            Text("← 左滑看前一天 · 右滑回后一天 →")
+                            Text(record != nil ? "轻点左侧或滑动切换前后一天" : "当日无记录 · 可继续向右拉查看更早")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
+                                .lineLimit(1)
                         }
                     }
                 }
 
                 Spacer()
 
-                if isViewingToday {
+                if isToday {
                     Toggle("", isOn: $tracker.autoDailyEnabled)
                         .labelsHidden()
                         .tint(theme.accent)
-                } else {
-                    Button {
-                        switchDay(to: min(0, selectedDayOffset + 1))
-                    } label: {
-                        Image(systemName: "chevron.right")
-                            .font(.caption.bold())
-                            .foregroundStyle(theme.accent)
-                            .frame(width: 28, height: 28)
-                            .background(theme.subtleSurface, in: Circle())
-                    }
-                    .buttonStyle(.plain)
                 }
             }
 
-            // Metrics or Empty Day Message
-            if isViewingToday || displayedHistoricalRecord != nil {
-                HStack(spacing: 10) {
-                    freshMetricTile(
-                        title: isViewingToday ? "今日里程" : "当日里程",
-                        value: TrackFormatters.distance(displayedDistance),
+            if isToday || record != nil {
+                // 3 Translucent Jelly Stat Wells
+                HStack(spacing: 9) {
+                    jellyMetricTile(
+                        title: isToday ? "今日里程" : "当日里程",
+                        value: TrackFormatters.distance(cardDistance),
                         accent: theme.accent
                     )
-                    freshMetricTile(
+                    jellyMetricTile(
                         title: "停留地点",
-                        value: "\(displayedPlaces.count) 处",
+                        value: "\(cardPlaces.count) 处",
                         accent: FreshPalette.lavender
                     )
-                    freshMetricTile(
+                    jellyMetricTile(
                         title: "移动时长",
-                        value: TrackFormatters.duration(displayedMovingDuration),
+                        value: TrackFormatters.duration(cardDuration),
                         accent: FreshPalette.sky
                     )
                 }
 
                 // Visited Places Horizontal Strip
-                if !displayedPlaces.isEmpty {
+                if !cardPlaces.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
-                            ForEach(displayedPlaces) { place in
+                            ForEach(cardPlaces) { place in
                                 Button {
                                     selectedPlace = place
                                 } label: {
@@ -533,27 +785,27 @@ struct RecordTabView: View {
                                     }
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 6)
-                                    .background(theme.subtleSurface, in: Capsule())
+                                    .jellyInnerWell(theme: theme, cornerRadius: 12)
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(JellyPressStyle())
                             }
                         }
                     }
-                } else if isViewingToday {
+                } else if isToday {
                     HStack {
                         Text(tracker.lastStatusNote)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                         Spacer()
-                        Text("← 左滑看昨天")
+                        Text("拉动左侧卡片看昨天 →")
                             .font(.caption2)
                             .foregroundStyle(.tertiary)
                     }
                 }
 
-                // Bottom Action Row
-                if isViewingToday {
+                // Bottom Action Buttons
+                if isToday {
                     HStack(spacing: 10) {
                         Button {
                             showAddWaypoint = true
@@ -563,9 +815,9 @@ struct RecordTabView: View {
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 10)
                                 .foregroundStyle(FreshPalette.apricot)
-                                .background(FreshPalette.apricot.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+                                .jellyInnerWell(theme: theme, cornerRadius: 14)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(JellyPressStyle())
 
                         Button {
                             if tracker.isSimulating {
@@ -583,17 +835,21 @@ struct RecordTabView: View {
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 10)
                             .foregroundStyle(tracker.isSimulating ? .white : theme.accent)
-                            .background(
-                                tracker.isSimulating ? FreshPalette.apricot : theme.accent.opacity(0.12),
-                                in: RoundedRectangle(cornerRadius: 12)
-                            )
+                            .background {
+                                if tracker.isSimulating {
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .fill(FreshPalette.apricot)
+                                } else {
+                                    Color.clear.jellyInnerWell(theme: theme, cornerRadius: 14)
+                                }
+                            }
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(JellyPressStyle())
                     }
-                } else if let record = displayedHistoricalRecord {
+                } else if let rec = record {
                     HStack(spacing: 10) {
                         Button {
-                            withAnimation(.snappy) {
+                            withAnimation(.spring(response: 0.38, dampingFraction: 0.6)) {
                                 rulerEnabled.toggle()
                                 if !rulerEnabled {
                                     anchorA = nil
@@ -608,34 +864,38 @@ struct RecordTabView: View {
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 10)
                                 .foregroundStyle(rulerEnabled ? .white : theme.accent)
-                                .background(
-                                    rulerEnabled ? theme.accent : theme.accent.opacity(0.12),
-                                    in: RoundedRectangle(cornerRadius: 12)
-                                )
+                                .background {
+                                    if rulerEnabled {
+                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                            .fill(theme.accent)
+                                    } else {
+                                        Color.clear.jellyInnerWell(theme: theme, cornerRadius: 14)
+                                    }
+                                }
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(JellyPressStyle())
 
                         Button {
-                            detailRecordToOpen = record
+                            detailRecordToOpen = rec
                         } label: {
                             Label("详情与海报", systemImage: "chart.xyaxis.line")
                                 .font(.caption.weight(.semibold))
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 10)
                                 .foregroundStyle(.primary)
-                                .background(theme.subtleSurface, in: RoundedRectangle(cornerRadius: 12))
+                                .jellyInnerWell(theme: theme, cornerRadius: 14)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(JellyPressStyle())
                     }
                 }
             } else {
-                // Empty Historical Day State with Quick Jump
+                // Empty Historical Day Card
                 VStack(spacing: 10) {
                     Text("这一天没有记录到出行路线")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
-                    if let prevOffset = previousRecordedDayOffset {
-                        let prevDate = Calendar.current.date(byAdding: .day, value: prevOffset, to: Date()) ?? Date()
+                    if let prevOffset = previousRecordedDayOffset(before: offset) {
+                        let prevDate = date(forOffset: prevOffset)
                         Button {
                             switchDay(to: prevOffset)
                         } label: {
@@ -644,46 +904,20 @@ struct RecordTabView: View {
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 9)
                                 .foregroundStyle(.white)
-                                .background(theme.accent, in: Capsule())
+                                .jellyCapsule(theme: theme, active: true)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(JellyPressStyle())
                     }
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 12)
+                .padding(.vertical, 18)
             }
         }
         .padding(16)
-        .background(theme.cardBackground.opacity(0.96), in: RoundedRectangle(cornerRadius: 26))
-        .overlay(RoundedRectangle(cornerRadius: 26).stroke(theme.hairline, lineWidth: 1))
-        .shadow(color: .black.opacity(0.08), radius: 14, y: 4)
-        .offset(x: cardDragOffsetX)
-        .gesture(
-            DragGesture(minimumDistance: 24)
-                .onChanged { value in
-                    // Only respond to clearly horizontal swipes
-                    if abs(value.translation.width) > abs(value.translation.height) {
-                        cardDragOffsetX = value.translation.width * 0.28
-                    }
-                }
-                .onEnded { value in
-                    let dx = value.translation.width
-                    withAnimation(.snappy) {
-                        cardDragOffsetX = 0
-                    }
-                    guard abs(dx) > abs(value.translation.height) else { return }
-                    if dx < -48 {
-                        // Swipe LEFT -> switch to previous day!
-                        switchDay(to: selectedDayOffset - 1)
-                    } else if dx > 48 && selectedDayOffset < 0 {
-                        // Swipe RIGHT -> switch to next day (up to Today)
-                        switchDay(to: min(0, selectedDayOffset + 1))
-                    }
-                }
-        )
+        .jellyGlass(theme: theme, cornerRadius: 28, tintStrength: 0.11)
     }
 
-    private func freshMetricTile(title: String, value: String, accent: Color) -> some View {
+    private func jellyMetricTile(title: String, value: String, accent: Color) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title)
                 .font(.caption2)
@@ -697,7 +931,7 @@ struct RecordTabView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 11)
         .padding(.vertical, 9)
-        .background(theme.subtleSurface, in: RoundedRectangle(cornerRadius: 14))
+        .jellyInnerWell(theme: theme, cornerRadius: 15)
         .overlay(alignment: .leading) {
             Capsule()
                 .fill(accent)
@@ -706,7 +940,7 @@ struct RecordTabView: View {
         }
     }
 
-    // MARK: - Settings Sheet (停留时长设置 + 精度 + 权限)
+    // MARK: - Settings Sheet
 
     private var settingsSheet: some View {
         NavigationStack {
@@ -720,7 +954,7 @@ struct RecordTabView: View {
                         Text("30 分钟").tag(30)
                     }
                     .pickerStyle(.segmented)
-                    Text("在同一位置（半径 80 米内）停留超过设定时长，会自动记录该停留地点并获取中文地名。")
+                    Text("已启用国内坐标系高精度纠偏（WGS-84 → GCJ-02）与多点加权质心算法，在同一位置停留达到设定时长即精准落点并获取中文地名。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -737,7 +971,7 @@ struct RecordTabView: View {
                     .pickerStyle(.segmented)
                 }
 
-                Section("外观、路线颜色与地图地名") {
+                Section("果冻主题、路线颜色与地图地名") {
                     Button {
                         showSettingsSheet = false
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
@@ -793,12 +1027,8 @@ struct RecordTabView: View {
     private func switchDay(to newOffset: Int) {
         let clamped = min(0, newOffset)
         guard clamped != selectedDayOffset else { return }
-        let generator = UIImpactFeedbackGenerator(style: .light)
-        generator.impactOccurred()
-        withAnimation(.snappy) {
-            selectedDayOffset = clamped
-            resetRuler()
-        }
+        selectedDayOffset = clamped
+        resetRuler()
         if clamped == 0 {
             followUser = true
             recenterTrigger += 1
@@ -846,7 +1076,7 @@ struct PlaceDetailSheet: View {
                         .font(.title2)
                         .foregroundStyle(FreshPalette.lavender)
                         .frame(width: 44, height: 44)
-                        .background(FreshPalette.lavender.opacity(0.14), in: Circle())
+                        .jellyCircle(theme: theme)
 
                     VStack(alignment: .leading, spacing: 4) {
                         Text(place.name)
@@ -885,14 +1115,13 @@ struct PlaceDetailSheet: View {
                             .foregroundStyle(theme.accent)
                     }
                 }
-                .padding(14)
-                .background(theme.cardBackground, in: RoundedRectangle(cornerRadius: 16))
-                .overlay(RoundedRectangle(cornerRadius: 16).stroke(theme.hairline, lineWidth: 1))
+                .padding(16)
+                .jellyGlass(theme: theme, cornerRadius: 20)
 
                 Spacer()
             }
             .padding()
-            .background(theme.pageBackground)
+            .background(theme.pageBackground.ignoresSafeArea())
             .navigationTitle("停留地点")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

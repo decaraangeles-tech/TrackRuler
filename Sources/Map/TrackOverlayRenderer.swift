@@ -2,10 +2,11 @@ import CoreLocation
 import MapKit
 import UIKit
 
-// MARK: - Single Track Custom Overlay
+// MARK: - Single Track Custom Overlay (Converts stored WGS-84 -> China GCJ-02 for MapKit)
 
 final class TrackRouteOverlay: NSObject, MKOverlay {
     let points: [TrackPoint]
+    let displayCoordinates: [CLLocationCoordinate2D]
     let activityMode: ActivityMode
     let colorMode: RouteColorMode
     let customRouteColor: UIColor
@@ -23,15 +24,15 @@ final class TrackRouteOverlay: NSObject, MKOverlay {
         anchorB: RouteAnchor?
     ) {
         self.points = points
+        let mappedCoords = points.map { ChinaCoordTransform.mapCoordinate(fromWGS84: $0.coordinate) }
+        self.displayCoordinates = mappedCoords
         self.activityMode = activityMode
         self.colorMode = colorMode
         self.customRouteColor = customRouteColor
         self.anchorA = anchorA
         self.anchorB = anchorB
 
-        let coords = points.map(\.coordinate)
-        if let rect = RouteMath.boundingMapRect(for: coords) {
-            // Expand bounding rect slightly so thick casing strokes never clip at edges
+        if let rect = RouteMath.boundingMapRect(for: mappedCoords) {
             let insetX = -max(rect.size.width * 0.12, 600)
             let insetY = -max(rect.size.height * 0.12, 600)
             self.boundingMapRect = rect.insetBy(dx: insetX, dy: insetY)
@@ -54,6 +55,7 @@ final class TrackRouteOverlayRenderer: MKOverlayRenderer {
 
     override func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
         let points = routeOverlay.points
+        let coords = routeOverlay.displayCoordinates
         guard points.count >= 2 else { return }
 
         let safeZoom = max(zoomScale, 1e-6)
@@ -65,15 +67,12 @@ final class TrackRouteOverlayRenderer: MKOverlayRenderer {
         context.setLineCap(.round)
         context.setLineJoin(.round)
 
-        // Precompute CGPoints in overlay coordinate space
-        let cgPoints: [CGPoint] = points.map { point(for: MKMapPoint($0.coordinate)) }
+        let cgPoints: [CGPoint] = coords.map { point(for: MKMapPoint($0)) }
 
-        // 1. Subtle outer casing for contrast against satellite/standard maps
-        context.setStrokeColor(UIColor.black.withAlphaComponent(hasSelection ? 0.12 : 0.24).cgColor)
+        context.setStrokeColor(UIColor.black.withAlphaComponent(hasSelection ? 0.12 : 0.22).cgColor)
         context.setLineWidth(casingWidth)
         strokeSubpaths(points: points, cgPoints: cgPoints, in: context)
 
-        // 2. Base full track
         let baseAlpha: CGFloat = hasSelection ? 0.30 : 0.96
         context.setLineWidth(baseWidth)
 
@@ -95,15 +94,13 @@ final class TrackRouteOverlayRenderer: MKOverlayRenderer {
             strokeSubpaths(points: points, cgPoints: cgPoints, in: context)
         }
 
-        // 3. Highlighted A -> B measured segment + dashed straight-line chord
         if let anchorA = routeOverlay.anchorA, let anchorB = routeOverlay.anchorB {
-            let subCoords = RouteMath.segmentCoordinates(points: points, from: anchorA, to: anchorB)
-            if subCoords.count >= 2 {
-                let subCG = subCoords.map { point(for: MKMapPoint($0)) }
+            let subWGS = RouteMath.segmentCoordinates(points: points, from: anchorA, to: anchorB)
+            if subWGS.count >= 2 {
+                let subCG = subWGS.map { point(for: MKMapPoint(ChinaCoordTransform.mapCoordinate(fromWGS84: $0))) }
 
-                // Dashed straight-line distance chord between A and B
-                let ptA = point(for: MKMapPoint(anchorA.coordinate))
-                let ptB = point(for: MKMapPoint(anchorB.coordinate))
+                let ptA = point(for: MKMapPoint(ChinaCoordTransform.mapCoordinate(fromWGS84: anchorA.coordinate)))
+                let ptB = point(for: MKMapPoint(ChinaCoordTransform.mapCoordinate(fromWGS84: anchorB.coordinate)))
                 context.saveGState()
                 context.setStrokeColor(UIColor(red: 0.92, green: 0.50, blue: 0.34, alpha: 0.65).cgColor)
                 context.setLineWidth(CGFloat(2.4) / safeZoom)
@@ -114,12 +111,10 @@ final class TrackRouteOverlayRenderer: MKOverlayRenderer {
                 context.strokePath()
                 context.restoreGState()
 
-                // Luminous white casing beneath highlighted path
                 context.setStrokeColor(UIColor.white.withAlphaComponent(0.95).cgColor)
                 context.setLineWidth(CGFloat(11.5) / safeZoom)
                 strokePath(cgPoints: subCG, in: context)
 
-                // Highlighted A -> B segment in chosen route color
                 context.setStrokeColor(routeOverlay.customRouteColor.cgColor)
                 context.setLineWidth(CGFloat(7.2) / safeZoom)
                 strokePath(cgPoints: subCG, in: context)
@@ -154,7 +149,101 @@ final class TrackRouteOverlayRenderer: MKOverlayRenderer {
     }
 }
 
-// MARK: - Multi-Track Footprint Overview Overlay
+// MARK: - Planned Route Alternatives Overlay (Already in GCJ-02 from MKDirections!)
+
+final class PlannedRoutesOverlay: NSObject, MKOverlay {
+    let routes: [PlannedRouteOption]
+    let selectedIndex: Int
+    let accentColor: UIColor
+    let boundingMapRect: MKMapRect
+    let coordinate: CLLocationCoordinate2D
+
+    init(routes: [PlannedRouteOption], selectedIndex: Int, accentColor: UIColor) {
+        self.routes = routes
+        self.selectedIndex = selectedIndex
+        self.accentColor = accentColor
+
+        let allCoords = routes.flatMap(\.coordinates)
+        if let rect = RouteMath.boundingMapRect(for: allCoords) {
+            let padX = -max(rect.size.width * 0.16, 800)
+            let padY = -max(rect.size.height * 0.16, 800)
+            self.boundingMapRect = rect.insetBy(dx: padX, dy: padY)
+            self.coordinate = MKMapPoint(x: rect.midX, y: rect.midY).coordinate
+        } else {
+            self.boundingMapRect = MKMapRect.world
+            self.coordinate = CLLocationCoordinate2D(latitude: 30.25, longitude: 120.15)
+        }
+        super.init()
+    }
+}
+
+final class PlannedRoutesOverlayRenderer: MKOverlayRenderer {
+    private let plannedOverlay: PlannedRoutesOverlay
+
+    init(plannedOverlay: PlannedRoutesOverlay) {
+        self.plannedOverlay = plannedOverlay
+        super.init(overlay: plannedOverlay)
+    }
+
+    override func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
+        let routes = plannedOverlay.routes
+        guard !routes.isEmpty else { return }
+
+        let safeZoom = max(zoomScale, 1e-6)
+        context.saveGState()
+        context.setLineCap(.round)
+        context.setLineJoin(.round)
+
+        // Draw alternate routes underneath first
+        for (idx, route) in routes.enumerated() where idx != plannedOverlay.selectedIndex {
+            let coords = route.coordinates
+            guard coords.count >= 2 else { continue }
+            let cgPts = coords.map { point(for: MKMapPoint($0)) }
+
+            context.setStrokeColor(UIColor.white.withAlphaComponent(0.70).cgColor)
+            context.setLineWidth(CGFloat(8.5) / safeZoom)
+            strokePolyline(cgPts, in: context)
+
+            context.setStrokeColor(UIColor.systemGray2.withAlphaComponent(0.75).cgColor)
+            context.setLineWidth(CGFloat(5.2) / safeZoom)
+            strokePolyline(cgPts, in: context)
+        }
+
+        // Draw selected primary route on top with luminous jelly casing
+        if routes.indices.contains(plannedOverlay.selectedIndex) {
+            let coords = routes[plannedOverlay.selectedIndex].coordinates
+            if coords.count >= 2 {
+                let cgPts = coords.map { point(for: MKMapPoint($0)) }
+
+                context.setStrokeColor(plannedOverlay.accentColor.withAlphaComponent(0.26).cgColor)
+                context.setLineWidth(CGFloat(15.0) / safeZoom)
+                strokePolyline(cgPts, in: context)
+
+                context.setStrokeColor(UIColor.white.withAlphaComponent(0.95).cgColor)
+                context.setLineWidth(CGFloat(10.5) / safeZoom)
+                strokePolyline(cgPts, in: context)
+
+                context.setStrokeColor(plannedOverlay.accentColor.cgColor)
+                context.setLineWidth(CGFloat(6.8) / safeZoom)
+                strokePolyline(cgPts, in: context)
+            }
+        }
+
+        context.restoreGState()
+    }
+
+    private func strokePolyline(_ cgPts: [CGPoint], in context: CGContext) {
+        guard let first = cgPts.first else { return }
+        context.beginPath()
+        context.move(to: first)
+        for pt in cgPts.dropFirst() {
+            context.addLine(to: pt)
+        }
+        context.strokePath()
+    }
+}
+
+// MARK: - Multi-Track Footprint Overview Overlay (Converts WGS-84 -> GCJ-02)
 
 struct FootprintTrackEntry {
     let id: UUID
@@ -165,14 +254,19 @@ struct FootprintTrackEntry {
 
 final class MultiTrackOverlay: NSObject, MKOverlay {
     let tracks: [FootprintTrackEntry]
+    let displayCoordsPerTrack: [[CLLocationCoordinate2D]]
     let selectedTrackID: UUID?
     let boundingMapRect: MKMapRect
     let coordinate: CLLocationCoordinate2D
 
     init(tracks: [FootprintTrackEntry], selectedTrackID: UUID? = nil) {
         self.tracks = tracks
+        let mapped = tracks.map { entry in
+            entry.points.map { ChinaCoordTransform.mapCoordinate(fromWGS84: $0.coordinate) }
+        }
+        self.displayCoordsPerTrack = mapped
         self.selectedTrackID = selectedTrackID
-        let allCoords = tracks.flatMap { $0.points.map(\.coordinate) }
+        let allCoords = mapped.flatMap { $0 }
         if let rect = RouteMath.boundingMapRect(for: allCoords) {
             let insetX = -max(rect.size.width * 0.15, 1000)
             let insetY = -max(rect.size.height * 0.15, 1000)
@@ -204,22 +298,19 @@ final class MultiTrackOverlayRenderer: MKOverlayRenderer {
         context.setLineCap(.round)
         context.setLineJoin(.round)
 
-        // Draw non-selected tracks first, then selected track on top
-        let sortedTracks = multiOverlay.tracks.sorted { lhs, _ in
-            lhs.id != multiOverlay.selectedTrackID
+        let indexed = Array(multiOverlay.tracks.enumerated()).sorted { lhs, _ in
+            lhs.element.id != multiOverlay.selectedTrackID
         }
 
-        for entry in sortedTracks {
+        for (idx, entry) in indexed {
             guard entry.points.count >= 2 else { continue }
             let isSelected = (entry.id == multiOverlay.selectedTrackID)
-            let cgPoints = entry.points.map { point(for: MKMapPoint($0.coordinate)) }
+            let cgPoints = multiOverlay.displayCoordsPerTrack[idx].map { point(for: MKMapPoint($0)) }
 
-            // Casing
             context.setStrokeColor(UIColor.white.withAlphaComponent(isSelected ? 0.95 : 0.45).cgColor)
             context.setLineWidth((isSelected ? selectedWidth : normalWidth) + CGFloat(2.5) / safeZoom)
             strokeTrack(points: entry.points, cgPoints: cgPoints, in: context)
 
-            // Main color
             let alpha: CGFloat = (!hasSelection || isSelected) ? 0.92 : 0.35
             context.setStrokeColor(entry.mode.uiColor.withAlphaComponent(alpha).cgColor)
             context.setLineWidth(isSelected ? selectedWidth : normalWidth)
