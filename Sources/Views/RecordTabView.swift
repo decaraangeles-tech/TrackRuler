@@ -1,85 +1,182 @@
 import SwiftData
 import SwiftUI
+import UIKit
 
 struct RecordTabView: View {
-    @Environment(\.modelContext) private var modelContext
+    @Environment(ThemeManager.self) private var theme
+    @Query(sort: \TrackRecord.startDate, order: .reverse) private var allRecords: [TrackRecord]
     @Bindable var tracker: LocationTrackingManager
-    var onSavedTrack: (TrackRecord) -> Void
 
     @State private var mapStyle: MapStyleOption = .standard
-    @State private var colorMode: RouteColorMode = .speed
+    @State private var colorMode: RouteColorMode = .solid
     @State private var followUser: Bool = true
     @State private var recenterTrigger: Int = 0
     @State private var fitTrigger: Int = 0
 
-    // Live quick A/B ruler while paused
-    @State private var liveRulerEnabled: Bool = false
+    // Day Swipe Navigation (0 = Today, -1 = Yesterday, -2 = 2 days ago...)
+    @State private var selectedDayOffset: Int = 0
+    @State private var cardDragOffsetX: CGFloat = 0
+
+    // Live Two-Point Segment Ruler on whichever day is currently viewed
+    @State private var rulerEnabled: Bool = false
     @State private var anchorA: RouteAnchor?
     @State private var anchorB: RouteAnchor?
 
     // Sheets & Alerts
     @State private var showAddWaypoint: Bool = false
-    @State private var showSaveSheet: Bool = false
     @State private var showSettingsSheet: Bool = false
+    @State private var showThemeSheet: Bool = false
     @State private var selectedWaypoint: TrackWaypoint?
-    @State private var tripTitleInput: String = ""
-    @State private var tripNotesInput: String = ""
-    @State private var showDiscardAlert: Bool = false
+    @State private var selectedPlace: PlaceVisit?
+    @State private var showClearTodayAlert: Bool = false
+    @State private var detailRecordToOpen: TrackRecord?
 
-    private var liveSegmentMetrics: SegmentMetrics? {
+    // MARK: - Active Day Computed Data
+
+    private var isViewingToday: Bool {
+        selectedDayOffset == 0
+    }
+
+    private var displayedDate: Date {
+        Calendar.current.date(byAdding: .day, value: selectedDayOffset, to: Date()) ?? Date()
+    }
+
+    private var displayedDayKey: String {
+        DayKeyHelper.key(for: displayedDate)
+    }
+
+    private var displayedHistoricalRecord: TrackRecord? {
+        guard !isViewingToday else { return nil }
+        return allRecords.first { record in
+            let recordKey = record.dayKey.isEmpty ? DayKeyHelper.key(for: record.startDate) : record.dayKey
+            return recordKey == displayedDayKey && (record.pointCount >= 2 || !record.decodedPlaces().isEmpty)
+        }
+    }
+
+    /// Nearest earlier recorded day when swiping onto an empty calendar day.
+    private var previousRecordedDayOffset: Int? {
+        let cal = Calendar.current
+        let todayStart = cal.startOfDay(for: Date())
+        let currentViewingStart = cal.startOfDay(for: displayedDate)
+        let earlier = allRecords.filter {
+            ($0.pointCount >= 2 || !$0.decodedPlaces().isEmpty) &&
+            cal.startOfDay(for: $0.startDate) < currentViewingStart
+        }
+        guard let nearest = earlier.first else { return nil }
+        let targetStart = cal.startOfDay(for: nearest.startDate)
+        return cal.dateComponents([.day], from: todayStart, to: targetStart).day
+    }
+
+    private var displayedPoints: [TrackPoint] {
+        isViewingToday ? tracker.todayPoints : (displayedHistoricalRecord?.decodedPoints() ?? [])
+    }
+
+    private var displayedWaypoints: [TrackWaypoint] {
+        isViewingToday ? tracker.todayWaypoints : (displayedHistoricalRecord?.decodedWaypoints() ?? [])
+    }
+
+    private var displayedPlaces: [PlaceVisit] {
+        isViewingToday ? tracker.todayPlaces : (displayedHistoricalRecord?.decodedPlaces() ?? [])
+    }
+
+    private var displayedDistance: Double {
+        isViewingToday ? tracker.totalDistance : (displayedHistoricalRecord?.totalDistance ?? 0)
+    }
+
+    private var displayedMovingDuration: TimeInterval {
+        isViewingToday ? tracker.movingDuration : (displayedHistoricalRecord?.movingDuration ?? 0)
+    }
+
+    private var displayedActivityMode: ActivityMode {
+        isViewingToday ? .daily : (displayedHistoricalRecord?.activityMode ?? .daily)
+    }
+
+    private var activeTotalDistance: Double {
+        max(1.0, displayedPoints.last?.cumulativeDistance ?? displayedDistance)
+    }
+
+    private var segmentMetrics: SegmentMetrics? {
         guard let a = anchorA, let b = anchorB else { return nil }
-        return RouteMath.computeSegmentMetrics(points: tracker.points, anchorA: a, anchorB: b)
+        return RouteMath.computeSegmentMetrics(points: displayedPoints, anchorA: a, anchorB: b)
+    }
+
+    private var sliderABinding: Binding<Double> {
+        Binding(
+            get: { anchorA?.cumulativeDistance ?? 0 },
+            set: { newDist in
+                anchorA = RouteMath.anchor(atDistance: newDist, in: displayedPoints)
+            }
+        )
+    }
+
+    private var sliderBBinding: Binding<Double> {
+        Binding(
+            get: { anchorB?.cumulativeDistance ?? activeTotalDistance },
+            set: { newDist in
+                anchorB = RouteMath.anchor(atDistance: newDist, in: displayedPoints)
+            }
+        )
     }
 
     var body: some View {
-        ZStack {
-            // Full-screen interactive MapKit view
-            TrackMapView(
-                points: tracker.points,
-                waypoints: tracker.waypoints,
-                activityMode: tracker.activityMode,
-                mapStyle: mapStyle,
-                colorMode: colorMode,
-                milestoneInterval: tracker.recordingState == .idle ? .off : .oneKm,
-                showsUserLocation: !tracker.isSimulatedSession,
-                followUserLocation: followUser && !liveRulerEnabled,
-                userLocation: tracker.latestLocation,
-                rulerModeEnabled: liveRulerEnabled,
-                anchorA: liveRulerEnabled ? anchorA : nil,
-                anchorB: liveRulerEnabled ? anchorB : nil,
-                chartCursorAnchor: nil,
-                fitRouteTrigger: fitTrigger,
-                recenterUserTrigger: recenterTrigger,
-                onTapRouteAnchor: { snapped in
-                    handleLiveRulerTap(snapped)
-                },
-                onDragRulerAnchor: { isA, snapped in
-                    if isA { anchorA = snapped } else { anchorB = snapped }
-                },
-                onSelectWaypoint: { wp in
-                    selectedWaypoint = wp
-                },
-                onUserPannedMap: {
-                    if followUser { followUser = false }
-                }
-            )
-            .ignoresSafeArea(edges: .top)
+        NavigationStack {
+            ZStack {
+                TrackMapView(
+                    points: displayedPoints,
+                    waypoints: displayedWaypoints,
+                    places: displayedPlaces,
+                    activityMode: displayedActivityMode,
+                    mapStyle: mapStyle,
+                    colorMode: colorMode,
+                    routeColorKey: "\(theme.colorTheme.rawValue)-\(theme.routeLineColor.rawValue)",
+                    customRouteUIColor: theme.resolvedRouteUIColor,
+                    showMapPOIs: theme.showMapPOIs,
+                    milestoneInterval: displayedDistance >= 1000 ? .oneKm : .off,
+                    appearanceMode: theme.appearanceMode,
+                    showsUserLocation: isViewingToday && !tracker.isSimulating,
+                    followUserLocation: isViewingToday && followUser && !rulerEnabled,
+                    userLocation: tracker.latestLocation,
+                    rulerModeEnabled: rulerEnabled,
+                    anchorA: rulerEnabled ? anchorA : nil,
+                    anchorB: rulerEnabled ? anchorB : nil,
+                    chartCursorAnchor: nil,
+                    fitRouteTrigger: fitTrigger,
+                    recenterUserTrigger: recenterTrigger,
+                    onTapRouteAnchor: { snapped in
+                        handleRulerTap(snapped)
+                    },
+                    onDragRulerAnchor: { isA, snapped in
+                        if isA { anchorA = snapped } else { anchorB = snapped }
+                    },
+                    onSelectWaypoint: { wp in
+                        selectedWaypoint = wp
+                    },
+                    onSelectPlace: { place in
+                        selectedPlace = place
+                    },
+                    onUserPannedMap: {
+                        if followUser { followUser = false }
+                    }
+                )
+                .ignoresSafeArea(edges: .top)
 
-            // Top overlay controls & permission banner
-            VStack(spacing: 10) {
-                topStatusBar
-                if tracker.recoveredTrip != nil && tracker.recordingState == .idle {
-                    recoveryBanner
+                VStack(spacing: 10) {
+                    topBar
+                    if rulerEnabled {
+                        dayRulerBanner
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                    }
+                    Spacer()
+                    daySwipeCard
                 }
-                if liveRulerEnabled {
-                    liveRulerBanner
-                }
-                Spacer()
-                bottomDashboard
+                .padding(.horizontal, 14)
+                .padding(.top, 8)
+                .padding(.bottom, 12)
             }
-            .padding(.horizontal, 14)
-            .padding(.top, 8)
-            .padding(.bottom, 12)
+            .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(item: $detailRecordToOpen) { record in
+                TrackDetailView(record: record)
+            }
         }
         .sheet(isPresented: $showAddWaypoint) {
             AddWaypointSheet(distanceOffset: tracker.totalDistance) { title, note, photoData in
@@ -89,79 +186,136 @@ struct RecordTabView: View {
         .sheet(item: $selectedWaypoint) { wp in
             WaypointDetailSheet(waypoint: wp)
         }
-        .sheet(isPresented: $showSaveSheet) {
-            saveTripSheet
+        .sheet(item: $selectedPlace) { place in
+            PlaceDetailSheet(place: place)
+        }
+        .sheet(isPresented: $showThemeSheet) {
+            ThemePickerSheet(theme: theme)
         }
         .sheet(isPresented: $showSettingsSheet) {
-            gpsFilterSettingsSheet
+            settingsSheet
         }
-        .alert("放弃本次记录？", isPresented: $showDiscardAlert) {
-            Button("继续记录", role: .cancel) {}
-            Button("放弃", role: .destructive) {
-                liveRulerEnabled = false
-                anchorA = nil
-                anchorB = nil
-                tracker.discardRecording()
+        .alert("清空今日足迹？", isPresented: $showClearTodayAlert) {
+            Button("取消", role: .cancel) {}
+            Button("清空", role: .destructive) {
+                resetRuler()
+                tracker.clearTodayTrack()
             }
         } message: {
-            Text("当前未保存的轨迹数据将被清除。")
+            Text("仅清除今天已记录的路线与地点，历史日记不受影响。")
         }
     }
 
     // MARK: - Top Bar
 
-    private var topStatusBar: some View {
+    private var topBar: some View {
         HStack(alignment: .top) {
-            // Left: Background GPS permission pill
-            Button {
-                tracker.requestPermission()
-            } label: {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(permissionDotColor)
-                        .frame(width: 8, height: 8)
-                    Text(tracker.permissionStatusText)
-                        .font(.caption.weight(.semibold))
-                        .lineLimit(1)
+            if isViewingToday {
+                Button {
+                    if !tracker.hasAlwaysPermission {
+                        tracker.requestPermission()
+                    } else {
+                        showSettingsSheet = true
+                    }
+                } label: {
+                    HStack(spacing: 7) {
+                        Circle()
+                            .fill(statusDotColor)
+                            .frame(width: 8, height: 8)
+                        Text(tracker.isSimulating ? "模拟今日出行中" : tracker.permissionBannerText)
+                            .font(.caption.weight(.medium))
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 9)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(Capsule().stroke(theme.hairline, lineWidth: 1))
+                    .shadow(color: .black.opacity(0.06), radius: 8, y: 2)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(.ultraThinMaterial, in: Capsule())
-                .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+                .buttonStyle(.plain)
+            } else {
+                Button {
+                    switchDay(to: 0)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.uturn.right.circle.fill")
+                            .foregroundStyle(theme.accent)
+                        Text("回到今天")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 9)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(Capsule().stroke(theme.accent.opacity(0.35), lineWidth: 1))
+                    .shadow(color: .black.opacity(0.06), radius: 8, y: 2)
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
 
             Spacer()
 
-            // Right: Floating Map Control Stack
+            // Right Floating Icon Column
             VStack(spacing: 8) {
+                // Multi-color Theme & Route Color & POI Customizer
+                Button {
+                    showThemeSheet = true
+                } label: {
+                    floatingCircle("paintpalette.fill", tint: theme.accent)
+                }
+                .buttonStyle(.plain)
+
+                // Quick Map Style + POI Toggle + Route Mode Menu
                 Menu {
                     Picker("地图图层", selection: $mapStyle) {
                         ForEach(MapStyleOption.allCases) { style in
                             Label(style.displayName, systemImage: style.systemImage).tag(style)
                         }
                     }
-                    Picker("路线着色", selection: $colorMode) {
+                    Picker("路线模式", selection: $colorMode) {
                         ForEach(RouteColorMode.allCases) { mode in
                             Text(mode.displayName).tag(mode)
                         }
                     }
+                    Divider()
+                    Button {
+                        theme.showMapPOIs.toggle()
+                    } label: {
+                        Label(
+                            theme.showMapPOIs ? "隐藏地图详细地名" : "显示地图详细地名",
+                            systemImage: theme.showMapPOIs ? "eye.slash" : "eye"
+                        )
+                    }
+                    Button {
+                        showThemeSheet = true
+                    } label: {
+                        Label("自定义路线颜色与主题…", systemImage: "paintpalette")
+                    }
                 } label: {
-                    mapControlIcon("map.fill")
+                    floatingCircle("map")
                 }
 
-                Button {
-                    followUser = true
-                    recenterTrigger += 1
-                } label: {
-                    mapControlIcon(followUser ? "location.fill" : "location")
+                if isViewingToday {
+                    Button {
+                        followUser = true
+                        recenterTrigger += 1
+                    } label: {
+                        floatingCircle(followUser ? "location.fill" : "location", active: followUser)
+                    }
+                    .buttonStyle(.plain)
+                } else if displayedPoints.count >= 2 {
+                    Button {
+                        fitTrigger += 1
+                    } label: {
+                        floatingCircle("arrow.up.left.and.arrow.down.right")
+                    }
+                    .buttonStyle(.plain)
                 }
 
-                if tracker.points.count >= 2 && tracker.recordingState != .idle {
+                if displayedPoints.count >= 2 {
                     Button {
                         withAnimation(.snappy) {
-                            liveRulerEnabled.toggle()
-                            if !liveRulerEnabled {
+                            rulerEnabled.toggle()
+                            if !rulerEnabled {
                                 anchorA = nil
                                 anchorB = nil
                             } else {
@@ -169,503 +323,462 @@ struct RecordTabView: View {
                             }
                         }
                     } label: {
-                        mapControlIcon("ruler.fill", active: liveRulerEnabled)
+                        floatingCircle("ruler", active: rulerEnabled)
                     }
+                    .buttonStyle(.plain)
                 }
 
                 Button {
                     showSettingsSheet = true
                 } label: {
-                    mapControlIcon("slider.horizontal.3")
+                    floatingCircle("slider.horizontal.3")
                 }
+                .buttonStyle(.plain)
             }
         }
     }
 
-    private func mapControlIcon(_ systemName: String, active: Bool = false) -> some View {
+    private func floatingCircle(_ systemName: String, active: Bool = false, tint: Color? = nil) -> some View {
         Image(systemName: systemName)
-            .font(.system(size: 16, weight: .semibold))
-            .foregroundStyle(active ? .white : .primary)
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(active ? .white : (tint ?? .primary))
             .frame(width: 40, height: 40)
             .background(
-                active ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.ultraThinMaterial),
+                active ? AnyShapeStyle(theme.accent) : AnyShapeStyle(.ultraThinMaterial),
                 in: Circle()
             )
-            .shadow(color: .black.opacity(0.14), radius: 5, y: 2)
+            .overlay(Circle().stroke(theme.hairline, lineWidth: active ? 0 : 1))
+            .shadow(color: .black.opacity(0.07), radius: 6, y: 2)
     }
 
-    private var permissionDotColor: Color {
-        switch tracker.authorizationStatus {
-        case .authorizedAlways: return .green
-        case .authorizedWhenInUse: return .blue
-        case .notDetermined: return .orange
-        default: return .red
+    private var statusDotColor: Color {
+        switch tracker.trackingStatus {
+        case .active: return theme.accent
+        case .simulating: return FreshPalette.sky
+        case .pausedByUser: return FreshPalette.apricot
+        case .needsPermission: return .red
         }
     }
 
-    // MARK: - Recovery Banner
+    // MARK: - Floating Two-Point Segment Ruler Banner
 
-    private var recoveryBanner: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "arrow.clockwise.circle.fill")
-                .font(.title3)
-                .foregroundStyle(.orange)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("检测到上次未完成的轨迹")
-                    .font(.subheadline.bold())
-                if let rec = tracker.recoveredTrip {
-                    Text("已缓存 \(rec.points.count) 个点 · \(TrackFormatters.distance(rec.points.last?.cumulativeDistance ?? 0))")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            Spacer()
-            Button("恢复") {
-                if let saved = tracker.recoverUnfinishedTrip() {
-                    modelContext.insert(saved)
-                    try? modelContext.save()
-                    onSavedTrack(saved)
-                }
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-
-            Button {
-                tracker.dismissRecoveredTrip()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.caption.bold())
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .padding(12)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
-        .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
-    }
-
-    // MARK: - Live Quick Ruler Banner
-
-    private var liveRulerBanner: some View {
-        VStack(spacing: 6) {
+    private var dayRulerBanner: some View {
+        VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Label("实时区间测距", systemImage: "ruler")
+                Label("两点区间测距", systemImage: "ruler")
                     .font(.caption.bold())
-                    .foregroundStyle(.blue)
+                    .foregroundStyle(theme.accent)
                 Spacer()
                 if anchorA != nil || anchorB != nil {
-                    Button("重置") {
+                    Button("清除") {
                         anchorA = nil
                         anchorB = nil
                     }
-                    .font(.caption.bold())
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(FreshPalette.apricot)
+                } else {
+                    Button("快速选段") {
+                        anchorA = RouteMath.anchor(atDistance: activeTotalDistance * 0.2, in: displayedPoints)
+                        anchorB = RouteMath.anchor(atDistance: activeTotalDistance * 0.7, in: displayedPoints)
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(theme.accent)
                 }
-                Button("退出") {
-                    liveRulerEnabled = false
-                    anchorA = nil
-                    anchorB = nil
+                Button("完成") {
+                    withAnimation {
+                        resetRuler()
+                    }
                 }
-                .font(.caption.bold())
+                .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
             }
 
-            if let metrics = liveSegmentMetrics {
-                HStack(spacing: 16) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("A→B 沿线距离")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                        Text(TrackFormatters.distanceDetailed(metrics.alongTrackDistance))
-                            .font(.headline.monospacedDigit())
-                            .foregroundStyle(.blue)
-                    }
+            if let metrics = segmentMetrics {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(TrackFormatters.distance(metrics.alongTrackDistance))
+                        .font(.title2.monospacedDigit().bold())
+                        .foregroundStyle(theme.accent)
+                    Text("(\(Int(round(metrics.alongTrackDistance))) m)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
                     Spacer()
-                    VStack(alignment: .trailing, spacing: 1) {
-                        Text("直线 \(TrackFormatters.distance(metrics.straightLineDistance))")
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                        Text("用时 \(TrackFormatters.duration(metrics.movingDuration))")
-                            .font(.caption.monospacedDigit().bold())
-                    }
+                    Text("直线 \(TrackFormatters.distance(metrics.straightLineDistance)) · \(TrackFormatters.duration(metrics.movingDuration))")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
                 }
+
+                DualRangeSlider(
+                    lowerValue: sliderABinding,
+                    upperValue: sliderBBinding,
+                    totalRange: 0...activeTotalDistance
+                )
             } else {
-                Text(anchorA == nil ? "点击蓝色路线上的第 1 个点（A 点）" : "已选 A 点，再点击路线上第 2 个点（B 点）")
+                Text(anchorA == nil ? "轻点路线上的第 1 个点（A 点）" : "已选 A 点，再轻点路线上的第 2 个点（B 点）")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .padding(12)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
-        .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
+        .padding(14)
+        .background(theme.cardBackground.opacity(0.95), in: RoundedRectangle(cornerRadius: 20))
+        .overlay(RoundedRectangle(cornerRadius: 20).stroke(theme.accent.opacity(0.28), lineWidth: 1))
+        .shadow(color: .black.opacity(0.08), radius: 10, y: 3)
     }
 
-    // MARK: - Bottom Dashboard
+    // MARK: - Bottom Swipeable Day Card (左滑切换前一天路线!)
 
-    @ViewBuilder
-    private var bottomDashboard: some View {
-        if tracker.recordingState == .idle {
-            idleControlCard
-        } else {
-            activeRecordingCard
-        }
-    }
-
-    private var idleControlCard: some View {
-        VStack(spacing: 14) {
-            // Activity Mode Picker Pills
+    private var daySwipeCard: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            // Swipe Hint & Date Switcher Row
             HStack(spacing: 8) {
-                ForEach(ActivityMode.allCases) { mode in
-                    let isSelected = tracker.activityMode == mode
+                Button {
+                    switchDay(to: selectedDayOffset - 1)
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.caption.bold())
+                        .foregroundStyle(theme.accent)
+                        .frame(width: 28, height: 28)
+                        .background(theme.subtleSurface, in: Circle())
+                }
+                .buttonStyle(.plain)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(DayKeyHelper.friendlyDayTitle(for: displayedDate))
+                            .font(.headline.weight(.semibold))
+                        if isViewingToday {
+                            Text("今天")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .foregroundStyle(.white)
+                                .background(theme.accent, in: Capsule())
+                        }
+                    }
+
+                    HStack(spacing: 5) {
+                        if isViewingToday {
+                            Image(systemName: "location.north.circle.fill")
+                                .font(.caption2)
+                                .foregroundStyle(theme.accent)
+                            Text(tracker.currentPlaceName)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        } else {
+                            Text("← 左滑看前一天 · 右滑回后一天 →")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
+                Spacer()
+
+                if isViewingToday {
+                    Toggle("", isOn: $tracker.autoDailyEnabled)
+                        .labelsHidden()
+                        .tint(theme.accent)
+                } else {
                     Button {
-                        withAnimation(.snappy) {
-                            tracker.activityMode = mode
-                        }
+                        switchDay(to: min(0, selectedDayOffset + 1))
                     } label: {
-                        VStack(spacing: 4) {
-                            Image(systemName: mode.systemImage)
-                                .font(.system(size: 16, weight: .semibold))
-                            Text(mode.displayName)
-                                .font(.caption.weight(.semibold))
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .foregroundStyle(isSelected ? .white : .primary)
-                        .background(
-                            isSelected ? AnyShapeStyle(mode.tintColor) : AnyShapeStyle(Color.primary.opacity(0.06)),
-                            in: RoundedRectangle(cornerRadius: 12)
-                        )
+                        Image(systemName: "chevron.right")
+                            .font(.caption.bold())
+                            .foregroundStyle(theme.accent)
+                            .frame(width: 28, height: 28)
+                            .background(theme.subtleSurface, in: Circle())
                     }
                     .buttonStyle(.plain)
                 }
             }
 
-            // Start Buttons
-            HStack(spacing: 10) {
-                Button {
-                    followUser = true
-                    tracker.startRecording(simulated: false)
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "record.circle")
-                            .font(.title3)
-                        Text("开始记录轨迹")
-                            .font(.headline)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 15)
-                    .foregroundStyle(.white)
-                    .background(
-                        LinearGradient(
-                            colors: [tracker.activityMode.tintColor, tracker.activityMode.tintColor.opacity(0.82)],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        ),
-                        in: RoundedRectangle(cornerRadius: 16)
+            // Metrics or Empty Day Message
+            if isViewingToday || displayedHistoricalRecord != nil {
+                HStack(spacing: 10) {
+                    freshMetricTile(
+                        title: isViewingToday ? "今日里程" : "当日里程",
+                        value: TrackFormatters.distance(displayedDistance),
+                        accent: theme.accent
+                    )
+                    freshMetricTile(
+                        title: "停留地点",
+                        value: "\(displayedPlaces.count) 处",
+                        accent: FreshPalette.lavender
+                    )
+                    freshMetricTile(
+                        title: "移动时长",
+                        value: TrackFormatters.duration(displayedMovingDuration),
+                        accent: FreshPalette.sky
                     )
                 }
-                .buttonStyle(.plain)
 
-                Button {
-                    followUser = true
-                    tracker.startRecording(simulated: true)
-                } label: {
-                    VStack(spacing: 2) {
-                        Image(systemName: "play.circle.fill")
-                            .font(.title3)
-                        Text("模拟测试")
-                            .font(.caption2.bold())
+                // Visited Places Horizontal Strip
+                if !displayedPlaces.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(displayedPlaces) { place in
+                                Button {
+                                    selectedPlace = place
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Circle()
+                                            .fill(FreshPalette.lavender)
+                                            .frame(width: 6, height: 6)
+                                        Text(TrackFormatters.hourMinute(place.arrivalDate))
+                                            .font(.caption2.monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                        Text(place.name)
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(.primary)
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(theme.subtleSurface, in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
                     }
-                    .frame(width: 78)
-                    .padding(.vertical, 10)
-                    .foregroundStyle(.primary)
-                    .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 16))
+                } else if isViewingToday {
+                    HStack {
+                        Text(tracker.lastStatusNote)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Spacer()
+                        Text("← 左滑看昨天")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    }
                 }
-                .buttonStyle(.plain)
-            }
 
-            HStack(spacing: 6) {
-                Image(systemName: "lock.shield.fill")
-                    .font(.caption)
-                    .foregroundStyle(.green)
-                Text("开始后支持锁屏与后台持续高精度记录 · 数据纯本地存储")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                // Bottom Action Row
+                if isViewingToday {
+                    HStack(spacing: 10) {
+                        Button {
+                            showAddWaypoint = true
+                        } label: {
+                            Label("随手打点", systemImage: "bookmark.fill")
+                                .font(.caption.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .foregroundStyle(FreshPalette.apricot)
+                                .background(FreshPalette.apricot.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            if tracker.isSimulating {
+                                tracker.stopSimulation()
+                            } else {
+                                followUser = true
+                                tracker.startSimulation()
+                            }
+                        } label: {
+                            Label(
+                                tracker.isSimulating ? "停止模拟" : "模拟今日出行",
+                                systemImage: tracker.isSimulating ? "stop.circle.fill" : "sparkles"
+                            )
+                            .font(.caption.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .foregroundStyle(tracker.isSimulating ? .white : theme.accent)
+                            .background(
+                                tracker.isSimulating ? FreshPalette.apricot : theme.accent.opacity(0.12),
+                                in: RoundedRectangle(cornerRadius: 12)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                } else if let record = displayedHistoricalRecord {
+                    HStack(spacing: 10) {
+                        Button {
+                            withAnimation(.snappy) {
+                                rulerEnabled.toggle()
+                                if !rulerEnabled {
+                                    anchorA = nil
+                                    anchorB = nil
+                                } else {
+                                    fitTrigger += 1
+                                }
+                            }
+                        } label: {
+                            Label(rulerEnabled ? "关闭测距" : "两点测距", systemImage: "ruler")
+                                .font(.caption.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .foregroundStyle(rulerEnabled ? .white : theme.accent)
+                                .background(
+                                    rulerEnabled ? theme.accent : theme.accent.opacity(0.12),
+                                    in: RoundedRectangle(cornerRadius: 12)
+                                )
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            detailRecordToOpen = record
+                        } label: {
+                            Label("详情与海报", systemImage: "chart.xyaxis.line")
+                                .font(.caption.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .foregroundStyle(.primary)
+                                .background(theme.subtleSurface, in: RoundedRectangle(cornerRadius: 12))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            } else {
+                // Empty Historical Day State with Quick Jump
+                VStack(spacing: 10) {
+                    Text("这一天没有记录到出行路线")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    if let prevOffset = previousRecordedDayOffset {
+                        let prevDate = Calendar.current.date(byAdding: .day, value: prevOffset, to: Date()) ?? Date()
+                        Button {
+                            switchDay(to: prevOffset)
+                        } label: {
+                            Label("跳到上一个有记录的日子（\(DayKeyHelper.shortMonthDay(for: prevDate))）", systemImage: "arrow.left.circle.fill")
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 9)
+                                .foregroundStyle(.white)
+                                .background(theme.accent, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
             }
         }
         .padding(16)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24))
-        .shadow(color: .black.opacity(0.16), radius: 14, y: 4)
+        .background(theme.cardBackground.opacity(0.96), in: RoundedRectangle(cornerRadius: 26))
+        .overlay(RoundedRectangle(cornerRadius: 26).stroke(theme.hairline, lineWidth: 1))
+        .shadow(color: .black.opacity(0.08), radius: 14, y: 4)
+        .offset(x: cardDragOffsetX)
+        .gesture(
+            DragGesture(minimumDistance: 24)
+                .onChanged { value in
+                    // Only respond to clearly horizontal swipes
+                    if abs(value.translation.width) > abs(value.translation.height) {
+                        cardDragOffsetX = value.translation.width * 0.28
+                    }
+                }
+                .onEnded { value in
+                    let dx = value.translation.width
+                    withAnimation(.snappy) {
+                        cardDragOffsetX = 0
+                    }
+                    guard abs(dx) > abs(value.translation.height) else { return }
+                    if dx < -48 {
+                        // Swipe LEFT -> switch to previous day!
+                        switchDay(to: selectedDayOffset - 1)
+                    } else if dx > 48 && selectedDayOffset < 0 {
+                        // Swipe RIGHT -> switch to next day (up to Today)
+                        switchDay(to: min(0, selectedDayOffset + 1))
+                    }
+                }
+        )
     }
 
-    private var activeRecordingCard: some View {
-        VStack(spacing: 12) {
-            // Live status header
-            HStack {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(statusBadgeColor)
-                        .frame(width: 9, height: 9)
-                    Text(statusTitle)
-                        .font(.caption.bold())
-                        .foregroundStyle(statusBadgeColor)
-                }
-
-                Spacer()
-
-                if let acc = tracker.currentAccuracy {
-                    Text("GPS ±\(Int(acc))m")
-                        .font(.caption2.monospacedDigit().weight(.semibold))
-                        .foregroundStyle(acc <= 15 ? .green : .orange)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(Color.primary.opacity(0.07), in: Capsule())
-                }
-            }
-
-            // Telemetry Hero Grid
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("累计距离")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Text(TrackFormatters.distance(tracker.totalDistance))
-                        .font(.system(size: 34, weight: .heavy, design: .rounded).monospacedDigit())
-                        .minimumScaleFactor(0.75)
-                        .lineLimit(1)
-                }
-
-                Spacer()
-
-                VStack(alignment: .trailing, spacing: 2) {
-                    Text("用时")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Text(TrackFormatters.duration(tracker.elapsedDuration))
-                        .font(.system(size: 24, weight: .bold, design: .rounded).monospacedDigit())
-                }
-            }
-
-            Divider()
-
-            HStack {
-                metricCell(
-                    title: tracker.activityMode.currentSpeedTitle,
-                    value: TrackFormatters.speedOrPace(speedMps: tracker.currentSpeed, mode: tracker.activityMode)
-                )
-                Spacer()
-                metricCell(
-                    title: "累计爬升",
-                    value: "+\(TrackFormatters.elevation(tracker.elevationGain))"
-                )
-                Spacer()
-                metricCell(
-                    title: "轨迹点",
-                    value: "\(tracker.points.count)"
-                )
-            }
-
-            if !tracker.lastFilterNote.isEmpty {
-                Text(tracker.lastFilterNote)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .lineLimit(1)
-            }
-
-            // Action Controls
-            HStack(spacing: 10) {
-                Button {
-                    showAddWaypoint = true
-                } label: {
-                    VStack(spacing: 3) {
-                        Image(systemName: "flag.badge.ellipsis")
-                            .font(.system(size: 18, weight: .semibold))
-                        Text("打点(\(tracker.waypoints.count))")
-                            .font(.caption2.bold())
-                    }
-                    .frame(width: 72, height: 50)
-                    .foregroundStyle(.purple)
-                    .background(Color.purple.opacity(0.13), in: RoundedRectangle(cornerRadius: 14))
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    if tracker.recordingState == .paused {
-                        tracker.resumeRecording()
-                    } else {
-                        tracker.pauseRecording()
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: tracker.recordingState == .paused ? "play.fill" : "pause.fill")
-                        Text(tracker.recordingState == .paused ? "继续记录" : "暂停")
-                            .font(.headline)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 50)
-                    .foregroundStyle(.white)
-                    .background(
-                        tracker.recordingState == .paused ? Color.green : Color.orange,
-                        in: RoundedRectangle(cornerRadius: 14)
-                    )
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    tripTitleInput = defaultTitleForCurrentTrip()
-                    tripNotesInput = ""
-                    showSaveSheet = true
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "stop.fill")
-                        Text("结束")
-                            .font(.headline)
-                    }
-                    .frame(width: 92, height: 50)
-                    .foregroundStyle(.white)
-                    .background(Color.red, in: RoundedRectangle(cornerRadius: 14))
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(16)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24))
-        .shadow(color: .black.opacity(0.18), radius: 14, y: 4)
-    }
-
-    private func metricCell(title: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+    private func freshMetricTile(title: String, value: String, accent: Color) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
             Text(title)
                 .font(.caption2)
                 .foregroundStyle(.secondary)
             Text(value)
-                .font(.subheadline.monospacedDigit().bold())
+                .font(.headline.monospacedDigit().weight(.bold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 11)
+        .padding(.vertical, 9)
+        .background(theme.subtleSurface, in: RoundedRectangle(cornerRadius: 14))
+        .overlay(alignment: .leading) {
+            Capsule()
+                .fill(accent)
+                .frame(width: 3, height: 18)
+                .padding(.leading, 4)
         }
     }
 
-    private var statusBadgeColor: Color {
-        switch tracker.recordingState {
-        case .recording: return .green
-        case .autoPaused: return .orange
-        case .paused: return .yellow
-        case .idle: return .secondary
-        }
-    }
+    // MARK: - Settings Sheet (停留时长设置 + 精度 + 权限)
 
-    private var statusTitle: String {
-        let prefix = tracker.isSimulatedSession ? "模拟测试 · " : ""
-        switch tracker.recordingState {
-        case .recording: return "\(prefix)记录中 · 支持锁屏后台"
-        case .autoPaused: return "\(prefix)静止自动暂停中"
-        case .paused: return "\(prefix)已手动暂停"
-        case .idle: return "就绪"
-        }
-    }
-
-    // MARK: - Save & Settings Sheets
-
-    private var saveTripSheet: some View {
+    private var settingsSheet: some View {
         NavigationStack {
             Form {
-                Section("行程概览") {
-                    LabeledContent("距离", value: TrackFormatters.distanceDetailed(tracker.totalDistance))
-                    LabeledContent("用时", value: TrackFormatters.duration(tracker.elapsedDuration))
-                    LabeledContent("模式", value: tracker.activityMode.displayName)
-                    LabeledContent("轨迹点 / 标记", value: "\(tracker.points.count) 点 / \(tracker.waypoints.count) 标记")
-                }
-
-                Section("行程命名与备注") {
-                    TextField("行程标题", text: $tripTitleInput)
-                    TextField("备注（可选）", text: $tripNotesInput, axis: .vertical)
-                        .lineLimit(2...5)
-                }
-
-                if tracker.points.count < 2 {
-                    Section {
-                        Text("当前有效 GPS 点少于 2 个，无法保存为完整轨迹。建议继续移动或点击放弃。")
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                    }
-                }
-
-                Section {
-                    Button("放弃本次记录", role: .destructive) {
-                        showSaveSheet = false
-                        showDiscardAlert = true
-                    }
-                }
-            }
-            .navigationTitle("保存本次出行")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("返回继续") { showSaveSheet = false }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") {
-                        liveRulerEnabled = false
-                        anchorA = nil
-                        anchorB = nil
-                        if let record = tracker.finishRecording(
-                            customTitle: tripTitleInput,
-                            notes: tripNotesInput
-                        ) {
-                            modelContext.insert(record)
-                            try? modelContext.save()
-                            showSaveSheet = false
-                            onSavedTrack(record)
-                        } else {
-                            showSaveSheet = false
-                        }
-                    }
-                    .bold()
-                    .disabled(tracker.points.count < 2)
-                }
-            }
-        }
-    }
-
-    private var gpsFilterSettingsSheet: some View {
-        NavigationStack {
-            Form {
-                Section("GPS 抗漂移精度门槛") {
-                    Picker("最大允许误差", selection: $tracker.filterConfig.maxHorizontalAccuracy) {
-                        Text("严格 (±15m)").tag(15.0)
-                        Text("标准 (±25m)").tag(25.0)
-                        Text("宽松 (±40m)").tag(40.0)
+                Section("停留地点自动记录") {
+                    Picker("停留多久自动记录", selection: $tracker.dwellThresholdMinutes) {
+                        Text("3 分钟").tag(3)
+                        Text("5 分钟").tag(5)
+                        Text("10 分钟").tag(10)
+                        Text("15 分钟").tag(15)
+                        Text("30 分钟").tag(30)
                     }
                     .pickerStyle(.segmented)
-                    Text("丢弃定位误差大于该阈值的弱信号点，防止高楼/室内飘点虚增里程。")
+                    Text("在同一位置（半径 80 米内）停留超过设定时长，会自动记录该停留地点并获取中文地名。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
 
-                Section("自动暂停（Auto-Pause）") {
-                    Toggle("静止时自动暂停计距与计时", isOn: $tracker.filterConfig.autoPauseEnabled)
-                    if tracker.filterConfig.autoPauseEnabled {
-                        Stepper(
-                            "静止触发延迟：\(Int(tracker.filterConfig.autoPauseIdleSeconds)) 秒",
-                            value: $tracker.filterConfig.autoPauseIdleSeconds,
-                            in: 4...20,
-                            step: 2
-                        )
+                Section("全天自动记录与精度") {
+                    Toggle("每天自动记录足迹", isOn: $tracker.autoDailyEnabled)
+                        .tint(theme.accent)
+
+                    Picker("GPS 精度过滤", selection: $tracker.filterConfig.maxHorizontalAccuracy) {
+                        Text("精细 (±20m)").tag(20.0)
+                        Text("均衡 (±30m)").tag(30.0)
+                        Text("宽松 (±45m)").tag(45.0)
                     }
+                    .pickerStyle(.segmented)
                 }
 
-                Section("锁屏后台定位说明") {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("1. 开始记录后，状态栏会出现蓝色定位标识，此时可直接锁屏或切到微信，迹尺会在后台持续记录。")
-                        Text("2. 建议前往 iPhone「设置 → 隐私与安全性 → 定位服务 → 迹尺」选择「始终」，并开启「精确位置」。")
+                Section("外观、路线颜色与地图地名") {
+                    Button {
+                        showSettingsSheet = false
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                            showThemeSheet = true
+                        }
+                    } label: {
+                        LabeledContent("主题与路线颜色") {
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(theme.colorTheme.swatchColor)
+                                    .frame(width: 14, height: 14)
+                                Text(theme.colorTheme.displayName)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                     }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
 
-                    Button("打开系统定位设置") {
+                    Toggle("显示地图详细地名 (POI)", isOn: Binding(
+                        get: { theme.showMapPOIs },
+                        set: { theme.showMapPOIs = $0 }
+                    ))
+                    .tint(theme.accent)
+                }
+
+                Section("锁屏后台定位权限") {
+                    LabeledContent("当前权限", value: tracker.hasAlwaysPermission ? "始终允许（最佳）" : "未开启始终允许")
+                    Button("前往 iPhone 设置开启「始终」定位") {
                         tracker.openSystemSettings()
                     }
                 }
+
+                if !tracker.todayPoints.isEmpty {
+                    Section {
+                        Button("清空今日已记录足迹", role: .destructive) {
+                            showSettingsSheet = false
+                            showClearTodayAlert = true
+                        }
+                    }
+                }
             }
-            .navigationTitle("记录与滤波设置")
+            .navigationTitle("记录与停留设置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -677,27 +790,117 @@ struct RecordTabView: View {
 
     // MARK: - Helpers
 
-    private func handleLiveRulerTap(_ snapped: RouteAnchor) {
+    private func switchDay(to newOffset: Int) {
+        let clamped = min(0, newOffset)
+        guard clamped != selectedDayOffset else { return }
+        let generator = UIImpactFeedbackGenerator(style: .light)
+        generator.impactOccurred()
+        withAnimation(.snappy) {
+            selectedDayOffset = clamped
+            resetRuler()
+        }
+        if clamped == 0 {
+            followUser = true
+            recenterTrigger += 1
+        } else {
+            followUser = false
+            fitTrigger += 1
+        }
+    }
+
+    private func resetRuler() {
+        rulerEnabled = false
+        anchorA = nil
+        anchorB = nil
+    }
+
+    private func handleRulerTap(_ snapped: RouteAnchor) {
         if anchorA == nil {
             anchorA = snapped
         } else if anchorB == nil {
             anchorB = snapped
         } else if let a = anchorA, let b = anchorB {
-            let distToA = abs(snapped.cumulativeDistance - a.cumulativeDistance)
-            let distToB = abs(snapped.cumulativeDistance - b.cumulativeDistance)
-            if distToA <= distToB {
+            let dA = abs(snapped.cumulativeDistance - a.cumulativeDistance)
+            let dB = abs(snapped.cumulativeDistance - b.cumulativeDistance)
+            if dA <= dB {
                 anchorA = snapped
             } else {
                 anchorB = snapped
             }
         }
     }
+}
 
-    private func defaultTitleForCurrentTrip() -> String {
-        let df = DateFormatter()
-        df.locale = Locale(identifier: "zh_CN")
-        df.dateFormat = "M月d日 HH:mm"
-        let prefix = tracker.isSimulatedSession ? "模拟" : ""
-        return "\(df.string(from: Date())) \(prefix)\(tracker.activityMode.displayName)"
+// MARK: - Place Visit Detail Sheet
+
+struct PlaceDetailSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(ThemeManager.self) private var theme
+    let place: PlaceVisit
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(spacing: 12) {
+                    Image(systemName: "mappin.and.ellipse")
+                        .font(.title2)
+                        .foregroundStyle(FreshPalette.lavender)
+                        .frame(width: 44, height: 44)
+                        .background(FreshPalette.lavender.opacity(0.14), in: Circle())
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(place.name)
+                            .font(.title3.bold())
+                        if !place.address.isEmpty {
+                            Text(place.address)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
+                VStack(spacing: 10) {
+                    HStack {
+                        Text("到达时间")
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text(TrackFormatters.shortDateTime(place.arrivalDate))
+                            .font(.subheadline.monospacedDigit().weight(.medium))
+                    }
+                    Divider()
+                    HStack {
+                        Text("离开时间")
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text(place.departureDate.map { TrackFormatters.shortDateTime($0) } ?? "仍在停留中")
+                            .font(.subheadline.monospacedDigit().weight(.medium))
+                    }
+                    Divider()
+                    HStack {
+                        Text("停留时长")
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text(TrackFormatters.dwellSummary(place.dwellDuration))
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(theme.accent)
+                    }
+                }
+                .padding(14)
+                .background(theme.cardBackground, in: RoundedRectangle(cornerRadius: 16))
+                .overlay(RoundedRectangle(cornerRadius: 16).stroke(theme.hairline, lineWidth: 1))
+
+                Spacer()
+            }
+            .padding()
+            .background(theme.pageBackground)
+            .navigationTitle("停留地点")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium])
     }
 }

@@ -4,82 +4,82 @@ import UniformTypeIdentifiers
 
 struct HistoryTabView: View {
     @Environment(\.modelContext) private var modelContext
+    @Environment(ThemeManager.self) private var theme
     @Query(sort: \TrackRecord.startDate, order: .reverse) private var tracks: [TrackRecord]
-
-    @Binding var highlightedTrackID: UUID?
 
     @State private var selectedFilter: ActivityMode? = nil
     @State private var showGPXImporter: Bool = false
+    @State private var showThemeSheet: Bool = false
     @State private var importErrorMessage: String?
     @State private var navPath = NavigationPath()
 
-    private var filteredTracks: [TrackRecord] {
-        guard let filter = selectedFilter else { return tracks }
-        return tracks.filter { $0.activityMode == filter }
+    private var visibleTracks: [TrackRecord] {
+        let nonEmpty = tracks.filter { $0.pointCount >= 2 || !$0.decodedPlaces().isEmpty }
+        guard let filter = selectedFilter else { return nonEmpty }
+        return nonEmpty.filter { $0.activityMode == filter }
     }
 
     private var totalDistanceMeters: Double {
-        filteredTracks.reduce(0) { $0 + $1.totalDistance }
+        visibleTracks.reduce(0) { $0 + $1.totalDistance }
     }
 
-    private var totalDurationSeconds: TimeInterval {
-        filteredTracks.reduce(0) { $0 + $1.movingDuration }
+    private var totalPlacesCount: Int {
+        visibleTracks.reduce(0) { $0 + $1.decodedPlaces().count }
     }
 
     var body: some View {
         NavigationStack(path: $navPath) {
-            List {
-                // Summary Header
-                Section {
-                    summaryHeaderCard
-                        .listRowInsets(EdgeInsets())
-                        .listRowBackground(Color.clear)
-                }
+            ScrollView {
+                VStack(spacing: 14) {
+                    heroSummaryCard
+                    filterRow
 
-                // Filter Chips
-                Section {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            filterChip(title: "全部", mode: nil)
-                            ForEach(ActivityMode.allCases) { mode in
-                                filterChip(title: mode.displayName, mode: mode)
+                    if visibleTracks.isEmpty {
+                        ContentUnavailableView(
+                            "还没有足迹日记",
+                            systemImage: "leaf",
+                            description: Text("打开定位后每天会自动为你记录去过的地方；也可以点右上角导入 GPX 或加载示例。")
+                        )
+                        .padding(.top, 36)
+                    } else {
+                        LazyVStack(spacing: 12) {
+                            ForEach(visibleTracks) { record in
+                                NavigationLink(value: record.id) {
+                                    diaryCard(record)
+                                }
+                                .buttonStyle(.plain)
+                                .contextMenu {
+                                    Button("删除这条日记", role: .destructive) {
+                                        deleteRecord(record)
+                                    }
+                                }
                             }
                         }
-                        .padding(.vertical, 4)
-                    }
-                    .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
-                    .listRowBackground(Color.clear)
-                }
-
-                // Track List
-                if filteredTracks.isEmpty {
-                    ContentUnavailableView(
-                        "暂无出行轨迹",
-                        systemImage: "point.topleft.down.to.point.bottomright.curvepath",
-                        description: Text("前往「记录」页开始记录，或点击右上角导入 GPX / 加载示例轨迹。")
-                    )
-                    .listRowBackground(Color.clear)
-                } else {
-                    Section("历史行程（\(filteredTracks.count)）") {
-                        ForEach(filteredTracks) { record in
-                            NavigationLink(value: record.id) {
-                                trackRow(record)
-                            }
-                        }
-                        .onDelete(perform: deleteTracks)
                     }
                 }
+                .padding(.horizontal, 14)
+                .padding(.top, 8)
+                .padding(.bottom, 28)
             }
-            .listStyle(.insetGrouped)
-            .navigationTitle("我的轨迹")
+            .background(theme.pageBackground)
+            .navigationTitle("足迹日记")
             .navigationDestination(for: UUID.self) { trackID in
                 if let target = tracks.first(where: { $0.id == trackID }) {
                     TrackDetailView(record: target)
                 } else {
-                    ContentUnavailableView("轨迹不存在", systemImage: "exclamationmark.triangle")
+                    ContentUnavailableView("日记不存在", systemImage: "exclamationmark.triangle")
                 }
             }
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        showThemeSheet = true
+                    } label: {
+                        Image(systemName: "paintpalette.fill")
+                            .foregroundStyle(theme.accent)
+                    }
+                }
+
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Button {
@@ -91,13 +91,17 @@ struct HistoryTabView: View {
                         Button {
                             loadDemoTracks()
                         } label: {
-                            Label("加载示例轨迹（西湖 / 滨江）", systemImage: "sparkles")
+                            Label("加载示例足迹", systemImage: "sparkles")
                         }
                     } label: {
-                        Image(systemName: "plus.circle.fill")
-                            .font(.title3)
+                        Image(systemName: "plus.circle")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(theme.accent)
                     }
                 }
+            }
+            .sheet(isPresented: $showThemeSheet) {
+                ThemePickerSheet(theme: theme)
             }
             .fileImporter(
                 isPresented: $showGPXImporter,
@@ -114,67 +118,62 @@ struct HistoryTabView: View {
             } message: {
                 Text(importErrorMessage ?? "")
             }
-            .onChange(of: highlightedTrackID) { _, newID in
-                if let newID {
-                    navPath = NavigationPath()
-                    navPath.append(newID)
-                    highlightedTrackID = nil
-                }
-            }
         }
     }
 
-    // MARK: - Summary Header
+    // MARK: - Hero Card
 
-    private var summaryHeaderCard: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("累计里程")
+    private var heroSummaryCard: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 5) {
+                Text("累计记录里程")
                     .font(.caption)
-                    .foregroundStyle(.white.opacity(0.8))
+                    .foregroundStyle(.white.opacity(0.85))
                 Text(TrackFormatters.distance(totalDistanceMeters))
-                    .font(.system(size: 28, weight: .heavy, design: .rounded).monospacedDigit())
+                    .font(.system(size: 30, weight: .bold, design: .rounded).monospacedDigit())
                     .foregroundStyle(.white)
+                Text("自动记录每一天走过的世界")
+                    .font(.caption2)
+                    .foregroundStyle(.white.opacity(0.8))
             }
 
             Spacer()
 
-            VStack(alignment: .trailing, spacing: 6) {
+            VStack(alignment: .trailing, spacing: 8) {
                 HStack(spacing: 14) {
-                    VStack(alignment: .trailing, spacing: 2) {
-                        Text("总时长")
+                    VStack(alignment: .trailing, spacing: 1) {
+                        Text("天数")
                             .font(.caption2)
-                            .foregroundStyle(.white.opacity(0.75))
-                        Text(TrackFormatters.duration(totalDurationSeconds))
+                            .foregroundStyle(.white.opacity(0.78))
+                        Text("\(visibleTracks.count) 天")
                             .font(.subheadline.monospacedDigit().bold())
                             .foregroundStyle(.white)
                     }
-                    VStack(alignment: .trailing, spacing: 2) {
-                        Text("次数")
+                    VStack(alignment: .trailing, spacing: 1) {
+                        Text("地点")
                             .font(.caption2)
-                            .foregroundStyle(.white.opacity(0.75))
-                        Text("\(filteredTracks.count) 次")
+                            .foregroundStyle(.white.opacity(0.78))
+                        Text("\(totalPlacesCount) 处")
                             .font(.subheadline.monospacedDigit().bold())
                             .foregroundStyle(.white)
                     }
                 }
-                Text("点击任意轨迹体验两点区间测距")
-                    .font(.caption2)
-                    .foregroundStyle(.white.opacity(0.75))
             }
         }
-        .padding(18)
-        .background(
-            LinearGradient(
-                colors: [
-                    Color(red: 0.05, green: 0.25, blue: 0.62),
-                    Color(red: 0.04, green: 0.52, blue: 0.96)
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            ),
-            in: RoundedRectangle(cornerRadius: 20)
-        )
+        .padding(20)
+        .background(theme.heroGradient, in: RoundedRectangle(cornerRadius: 24))
+    }
+
+    private var filterRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                filterChip(title: "全部", mode: nil)
+                ForEach(ActivityMode.allCases) { mode in
+                    filterChip(title: mode.displayName, mode: mode)
+                }
+            }
+            .padding(.vertical, 2)
+        }
     }
 
     private func filterChip(title: String, mode: ActivityMode?) -> some View {
@@ -187,88 +186,118 @@ struct HistoryTabView: View {
             HStack(spacing: 5) {
                 if let mode {
                     Image(systemName: mode.systemImage)
-                        .font(.caption)
+                        .font(.caption2)
                 }
                 Text(title)
-                    .font(.caption.bold())
+                    .font(.caption.weight(.medium))
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 13)
             .padding(.vertical, 7)
             .foregroundStyle(active ? .white : .primary)
             .background(
-                active ? Color.accentColor : Color(.secondarySystemGroupedBackground),
+                active ? theme.accent : theme.cardBackground,
                 in: Capsule()
+            )
+            .overlay(
+                Capsule().stroke(active ? Color.clear : theme.hairline, lineWidth: 1)
             )
         }
         .buttonStyle(.plain)
     }
 
-    private func trackRow(_ record: TrackRecord) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Image(systemName: record.activityMode.systemImage)
-                    .font(.subheadline.bold())
-                    .foregroundStyle(.white)
-                    .frame(width: 30, height: 30)
-                    .background(record.activityMode.tintColor, in: RoundedRectangle(cornerRadius: 8))
+    // MARK: - Minimalist Diary Card
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(record.title)
-                        .font(.headline)
-                        .lineLimit(1)
-                    Text(TrackFormatters.shortDateTime(record.startDate))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+    private func diaryCard(_ record: TrackRecord) -> some View {
+        let places = record.decodedPlaces()
 
-                Spacer()
-
-                Text(TrackFormatters.distance(record.totalDistance))
+        return HStack(alignment: .top, spacing: 14) {
+            VStack(spacing: 2) {
+                Text(monthLabel(record.startDate))
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(theme.accent)
+                Text(dayNumberLabel(record.startDate))
                     .font(.title3.monospacedDigit().bold())
                     .foregroundStyle(.primary)
             }
+            .frame(width: 48, height: 52)
+            .background(theme.subtleSurface, in: RoundedRectangle(cornerRadius: 14))
 
-            HStack(spacing: 14) {
-                Label(TrackFormatters.duration(record.movingDuration), systemImage: "clock")
-                Label(
-                    TrackFormatters.speedOrPace(speedMps: record.averageSpeed, mode: record.activityMode),
-                    systemImage: "speedometer"
-                )
-                Label("+\(Int(round(record.elevationGain)))m", systemImage: "arrow.up.right")
-                Spacer()
-                if record.isDemo {
-                    Text("示例")
-                        .font(.caption2.bold())
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.blue.opacity(0.14), in: Capsule())
-                        .foregroundStyle(.blue)
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(record.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Spacer()
+                    Text(TrackFormatters.distance(record.totalDistance))
+                        .font(.headline.monospacedDigit().weight(.bold))
+                        .foregroundStyle(theme.accent)
                 }
+
+                if !places.isEmpty {
+                    HStack(spacing: 5) {
+                        Image(systemName: "mappin.and.ellipse")
+                            .font(.caption2)
+                            .foregroundStyle(FreshPalette.lavender)
+                        Text(places.map(\.name).joined(separator: " → "))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+
+                HStack(spacing: 12) {
+                    Label(TrackFormatters.duration(record.movingDuration), systemImage: "clock")
+                    Label(record.activityMode.displayName, systemImage: record.activityMode.systemImage)
+                    Spacer()
+                    if record.isDemo {
+                        Text("示例")
+                            .font(.caption2.weight(.medium))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(theme.accent.opacity(0.14), in: Capsule())
+                            .foregroundStyle(theme.accent)
+                    }
+                }
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.tertiary)
             }
-            .font(.caption.monospacedDigit())
-            .foregroundStyle(.secondary)
         }
-        .padding(.vertical, 4)
+        .padding(14)
+        .background(theme.cardBackground, in: RoundedRectangle(cornerRadius: 20))
+        .overlay(
+            RoundedRectangle(cornerRadius: 20)
+                .stroke(theme.hairline, lineWidth: 1)
+        )
+    }
+
+    private func monthLabel(_ date: Date) -> String {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "zh_CN")
+        df.dateFormat = "M月"
+        return df.string(from: date)
+    }
+
+    private func dayNumberLabel(_ date: Date) -> String {
+        let df = DateFormatter()
+        df.dateFormat = "dd"
+        return df.string(from: date)
     }
 
     // MARK: - Actions
 
-    private func deleteTracks(at offsets: IndexSet) {
-        for idx in offsets {
-            let record = filteredTracks[idx]
-            for wp in record.decodedWaypoints() {
-                if let photo = wp.photoFileName {
-                    WaypointPhotoStore.deleteImage(named: photo)
-                }
+    private func deleteRecord(_ record: TrackRecord) {
+        for wp in record.decodedWaypoints() {
+            if let photo = wp.photoFileName {
+                WaypointPhotoStore.deleteImage(named: photo)
             }
-            modelContext.delete(record)
         }
+        modelContext.delete(record)
         try? modelContext.save()
     }
 
     private func loadDemoTracks() {
-        let demos = DemoTrackFactory.makeInitialDemoTracks()
-        for demo in demos {
+        for demo in DemoTrackFactory.makeInitialDemoTracks() {
             modelContext.insert(demo)
         }
         try? modelContext.save()
@@ -303,7 +332,10 @@ struct HistoryTabView: View {
                     averageSpeed: parsed.averageSpeed,
                     points: parsed.points,
                     waypoints: parsed.waypoints,
-                    isDemo: false
+                    places: [],
+                    isDemo: false,
+                    dayKey: DayKeyHelper.key(for: parsed.startDate),
+                    isAutoDaily: false
                 )
                 modelContext.insert(record)
                 try? modelContext.save()

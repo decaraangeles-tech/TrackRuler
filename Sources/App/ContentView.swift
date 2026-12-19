@@ -2,8 +2,8 @@ import SwiftData
 import SwiftUI
 
 enum MainTab: Hashable {
-    case record
-    case history
+    case today
+    case diary
     case footprint
 }
 
@@ -11,28 +11,25 @@ struct ContentView: View {
     @Environment(\.modelContext) private var modelContext
     @Query private var allTracks: [TrackRecord]
 
-    @State private var selectedTab: MainTab = .record
+    @State private var themeManager = ThemeManager()
+    @State private var selectedTab: MainTab = .today
     @State private var tracker = LocationTrackingManager()
-    @State private var openTrackIDInHistory: UUID?
 
-    private let seededKey = "trackruler.hasSeededDemoTracks.v1"
+    private let seededKey = "trackruler.hasSeededDemoTracks.v2"
 
     var body: some View {
         TabView(selection: $selectedTab) {
-            RecordTabView(tracker: tracker) { savedRecord in
-                openTrackIDInHistory = savedRecord.id
-                selectedTab = .history
-            }
-            .tabItem {
-                Label("记录", systemImage: "record.circle")
-            }
-            .tag(MainTab.record)
-
-            HistoryTabView(highlightedTrackID: $openTrackIDInHistory)
+            RecordTabView(tracker: tracker)
                 .tabItem {
-                    Label("轨迹", systemImage: "point.topleft.down.to.point.bottomright.curvepath")
+                    Label("今日", systemImage: "sun.horizon.fill")
                 }
-                .tag(MainTab.history)
+                .tag(MainTab.today)
+
+            HistoryTabView()
+                .tabItem {
+                    Label("日记", systemImage: "calendar")
+                }
+                .tag(MainTab.diary)
 
             FootprintTabView()
                 .tabItem {
@@ -40,18 +37,25 @@ struct ContentView: View {
                 }
                 .tag(MainTab.footprint)
         }
+        .environment(themeManager)
+        .tint(themeManager.accent)
+        .preferredColorScheme(themeManager.appearanceMode.colorScheme)
         .onAppear {
+            tracker.attachModelContext(modelContext)
             seedDemoTracksIfNeeded()
         }
     }
 
     private func seedDemoTracksIfNeeded() {
         let defaults = UserDefaults.standard
-        guard !defaults.bool(forKey: seededKey), allTracks.isEmpty else { return }
-        for demo in DemoTrackFactory.makeInitialDemoTracks() {
-            modelContext.insert(demo)
+        guard !defaults.bool(forKey: seededKey) else { return }
+        let existingNonEmpty = allTracks.filter { $0.pointCount >= 2 }
+        if existingNonEmpty.isEmpty {
+            for demo in DemoTrackFactory.makeInitialDemoTracks() {
+                modelContext.insert(demo)
+            }
+            try? modelContext.save()
         }
-        try? modelContext.save()
         defaults.set(true, forKey: seededKey)
     }
 }

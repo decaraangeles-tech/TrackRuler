@@ -2,12 +2,14 @@ import SwiftData
 import SwiftUI
 
 struct FootprintTabView: View {
+    @Environment(ThemeManager.self) private var theme
     @Query(sort: \TrackRecord.startDate, order: .reverse) private var tracks: [TrackRecord]
 
     @State private var mapStyle: MapStyleOption = .standard
     @State private var selectedTrackID: UUID?
     @State private var fitAllTrigger: Int = 0
     @State private var detailTrack: TrackRecord?
+    @State private var showThemeSheet: Bool = false
 
     private var entries: [FootprintTrackEntry] {
         tracks.compactMap { record in
@@ -37,14 +39,17 @@ struct FootprintTabView: View {
                 if entries.isEmpty {
                     ContentUnavailableView(
                         "足迹地图尚为空白",
-                        systemImage: "map",
-                        description: Text("记录或导入轨迹后，你的所有出行路线都会汇聚在这张地图上。")
+                        systemImage: "leaf",
+                        description: Text("每天自动记录的路线都会慢慢汇聚在这张地图上。")
                     )
+                    .background(theme.pageBackground)
                 } else {
                     FootprintMapView(
                         entries: entries,
                         selectedTrackID: selectedTrackID,
                         mapStyle: mapStyle,
+                        showMapPOIs: theme.showMapPOIs,
+                        appearanceMode: theme.appearanceMode,
                         fitAllTrigger: fitAllTrigger,
                         onSelectTrackID: { hitID in
                             withAnimation(.snappy) {
@@ -72,64 +77,86 @@ struct FootprintTabView: View {
             .navigationDestination(item: $detailTrack) { record in
                 TrackDetailView(record: record)
             }
+            .sheet(isPresented: $showThemeSheet) {
+                ThemePickerSheet(theme: theme)
+            }
         }
     }
 
     private var topBar: some View {
         HStack(alignment: .top) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("一生足迹总览")
-                    .font(.headline)
-                Text("共 \(tracks.count) 条轨迹 · 累计 \(TrackFormatters.distance(totalDistance))")
+                Text("一生足迹")
+                    .font(.headline.weight(.semibold))
+                Text("共 \(entries.count) 条轨迹 · 累计 \(TrackFormatters.distance(totalDistance))")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
-            .shadow(color: .black.opacity(0.14), radius: 8, y: 2)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18))
+            .overlay(RoundedRectangle(cornerRadius: 18).stroke(theme.hairline, lineWidth: 1))
+            .shadow(color: .black.opacity(0.06), radius: 8, y: 2)
 
             Spacer()
 
             VStack(spacing: 8) {
+                Button {
+                    showThemeSheet = true
+                } label: {
+                    iconCircle("paintpalette.fill", tint: theme.accent)
+                }
+                .buttonStyle(.plain)
+
                 Menu {
                     Picker("地图样式", selection: $mapStyle) {
                         ForEach(MapStyleOption.allCases) { style in
                             Label(style.displayName, systemImage: style.systemImage).tag(style)
                         }
                     }
+                    Divider()
+                    Button {
+                        theme.showMapPOIs.toggle()
+                    } label: {
+                        Label(
+                            theme.showMapPOIs ? "隐藏地图详细地名" : "显示地图详细地名",
+                            systemImage: theme.showMapPOIs ? "eye.slash" : "eye"
+                        )
+                    }
                 } label: {
-                    Image(systemName: "map.fill")
-                        .font(.system(size: 16, weight: .semibold))
-                        .frame(width: 40, height: 40)
-                        .background(.ultraThinMaterial, in: Circle())
-                        .shadow(color: .black.opacity(0.14), radius: 5, y: 2)
+                    iconCircle("map")
                 }
 
                 Button {
                     selectedTrackID = nil
                     fitAllTrigger += 1
                 } label: {
-                    Image(systemName: "arrow.up.left.and.arrow.down.right")
-                        .font(.system(size: 15, weight: .semibold))
-                        .frame(width: 40, height: 40)
-                        .background(.ultraThinMaterial, in: Circle())
-                        .shadow(color: .black.opacity(0.14), radius: 5, y: 2)
+                    iconCircle("arrow.up.left.and.arrow.down.right")
                 }
                 .buttonStyle(.plain)
             }
         }
     }
 
+    private func iconCircle(_ systemName: String, tint: Color? = nil) -> some View {
+        Image(systemName: systemName)
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(tint ?? .primary)
+            .frame(width: 40, height: 40)
+            .background(.ultraThinMaterial, in: Circle())
+            .overlay(Circle().stroke(theme.hairline, lineWidth: 1))
+            .shadow(color: .black.opacity(0.06), radius: 5, y: 2)
+    }
+
     private func selectedPreviewCard(_ record: TrackRecord) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Label(record.activityMode.displayName, systemImage: record.activityMode.systemImage)
-                    .font(.caption.bold())
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, 9)
                     .padding(.vertical, 4)
-                    .background(record.activityMode.tintColor, in: Capsule())
+                    .background(theme.accent, in: Capsule())
 
                 Text(TrackFormatters.shortDateTime(record.startDate))
                     .font(.caption)
@@ -152,12 +179,21 @@ struct FootprintTabView: View {
                 Spacer()
                 Text(TrackFormatters.distance(record.totalDistance))
                     .font(.title3.monospacedDigit().bold())
+                    .foregroundStyle(theme.accent)
             }
 
             HStack {
-                Text("时长 \(TrackFormatters.duration(record.movingDuration)) · \(TrackFormatters.speedOrPace(speedMps: record.averageSpeed, mode: record.activityMode))")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                let places = record.decodedPlaces()
+                if !places.isEmpty {
+                    Text(places.map(\.name).joined(separator: " → "))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                } else {
+                    Text("时长 \(TrackFormatters.duration(record.movingDuration))")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
 
                 Spacer()
 
@@ -168,14 +204,16 @@ struct FootprintTabView: View {
                         Text("详情与测距")
                         Image(systemName: "chevron.right")
                     }
-                    .font(.caption.bold())
+                    .font(.caption.weight(.semibold))
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(theme.accent)
                 .controlSize(.small)
             }
         }
-        .padding(14)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20))
-        .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
+        .padding(16)
+        .background(theme.cardBackground.opacity(0.96), in: RoundedRectangle(cornerRadius: 22))
+        .overlay(RoundedRectangle(cornerRadius: 22).stroke(theme.hairline, lineWidth: 1))
+        .shadow(color: .black.opacity(0.08), radius: 12, y: 4)
     }
 }

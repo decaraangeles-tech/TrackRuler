@@ -16,6 +16,7 @@ private struct ChartSample: Identifiable {
 }
 
 struct ElevationSpeedChartView: View {
+    @Environment(ThemeManager.self) private var theme
     let points: [TrackPoint]
     let activityMode: ActivityMode
     let anchorA: RouteAnchor?
@@ -26,7 +27,6 @@ struct ElevationSpeedChartView: View {
 
     private var samples: [ChartSample] {
         guard !points.isEmpty else { return [] }
-        // Downsample to <= 180 points for silky rendering in Swift Charts
         let step = max(1, points.count / 180)
         var result: [ChartSample] = []
         var idx = 0
@@ -70,7 +70,7 @@ struct ElevationSpeedChartView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Label("速度与海拔曲线", systemImage: "waveform.path.ecg")
-                    .font(.headline)
+                    .font(.subheadline.weight(.semibold))
 
                 Spacer()
 
@@ -80,14 +80,14 @@ struct ElevationSpeedChartView: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 130)
+                .frame(width: 124)
             }
 
             if let cursor = cursorAnchor {
                 HStack(spacing: 12) {
                     Text("位置 \(TrackFormatters.distance(cursor.cumulativeDistance))")
                         .font(.caption.monospacedDigit().bold())
-                        .foregroundStyle(.blue)
+                        .foregroundStyle(theme.accent)
                     Text("速度 \(TrackFormatters.speedOrPace(speedMps: cursor.speed, mode: activityMode))")
                         .font(.caption.monospacedDigit())
                     Text("海拔 \(TrackFormatters.elevation(cursor.altitude))")
@@ -96,12 +96,14 @@ struct ElevationSpeedChartView: View {
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
-                .background(Color.blue.opacity(0.1), in: Capsule())
+                .background(theme.subtleSurface, in: Capsule())
             } else {
-                Text("左右拖动曲线可在地图上同步定位该点")
+                Text("左右滑动曲线，可在地图上同步定位对应位置")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+
+            let lineColor = (metricKind == .speed) ? theme.accent : FreshPalette.sky
 
             Chart {
                 if let range = selectedKmRange {
@@ -109,7 +111,7 @@ struct ElevationSpeedChartView: View {
                         xStart: .value("起点", range.0),
                         xEnd: .value("终点", range.1)
                     )
-                    .foregroundStyle(Color.blue.opacity(0.14))
+                    .foregroundStyle(theme.accent.opacity(0.14))
                 }
 
                 ForEach(samples) { item in
@@ -120,10 +122,7 @@ struct ElevationSpeedChartView: View {
                     )
                     .foregroundStyle(
                         LinearGradient(
-                            colors: [
-                                (metricKind == .speed ? Color.blue : Color.green).opacity(0.32),
-                                (metricKind == .speed ? Color.blue : Color.green).opacity(0.02)
-                            ],
+                            colors: [lineColor.opacity(0.28), lineColor.opacity(0.02)],
                             startPoint: .top,
                             endPoint: .bottom
                         )
@@ -134,24 +133,24 @@ struct ElevationSpeedChartView: View {
                         x: .value("距离 (km)", item.distanceKm),
                         y: .value(metricKind.rawValue, yVal)
                     )
-                    .foregroundStyle(metricKind == .speed ? Color.blue : Color.green)
+                    .foregroundStyle(lineColor)
                     .lineStyle(StrokeStyle(lineWidth: 2.2))
                     .interpolationMethod(.catmullRom)
                 }
 
                 if let a = anchorA {
                     RuleMark(x: .value("A", a.cumulativeDistance / 1000.0))
-                        .foregroundStyle(Color.blue)
+                        .foregroundStyle(theme.accent)
                         .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
                 }
                 if let b = anchorB {
                     RuleMark(x: .value("B", b.cumulativeDistance / 1000.0))
-                        .foregroundStyle(Color.orange)
+                        .foregroundStyle(FreshPalette.apricot)
                         .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
                 }
                 if let cursor = cursorAnchor {
                     RuleMark(x: .value("当前", cursor.cumulativeDistance / 1000.0))
-                        .foregroundStyle(Color.cyan)
+                        .foregroundStyle(theme.accent)
                         .lineStyle(StrokeStyle(lineWidth: 1.8))
                 }
             }
@@ -183,9 +182,13 @@ struct ElevationSpeedChartView: View {
                         )
                 }
             }
-            .frame(height: 175)
+            .frame(height: 170)
         }
-        .padding(14)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .padding(16)
+        .background(theme.cardBackground, in: RoundedRectangle(cornerRadius: 20))
+        .overlay(
+            RoundedRectangle(cornerRadius: 20)
+                .stroke(theme.hairline, lineWidth: 1)
+        )
     }
 }

@@ -2,9 +2,9 @@ import CoreLocation
 import Foundation
 
 struct GPSFilterConfig: Equatable {
-    var maxHorizontalAccuracy: Double = 25.0
+    var maxHorizontalAccuracy: Double = 30.0
     var autoPauseEnabled: Bool = true
-    var autoPauseIdleSeconds: TimeInterval = 8.0
+    var autoPauseIdleSeconds: TimeInterval = 12.0
     var elevationHysteresisMeters: Double = 3.0
     var rejectStaleLocations: Bool = true
 }
@@ -29,7 +29,7 @@ final class GPSFilter {
     private var smoothedAltitude: Double?
     private var elevationReference: Double?
 
-    init(activityMode: ActivityMode, config: GPSFilterConfig = GPSFilterConfig()) {
+    init(activityMode: ActivityMode = .daily, config: GPSFilterConfig = GPSFilterConfig()) {
         self.activityMode = activityMode
         self.config = config
     }
@@ -57,7 +57,6 @@ final class GPSFilter {
         self.elevationReference = last.altitude
     }
 
-    /// Call whenever the user manually pauses and resumes so the polyline splits cleanly.
     func startNewSegment() {
         currentSegmentId += 1
         lastMovementDate = nil
@@ -65,21 +64,24 @@ final class GPSFilter {
     }
 
     func process(location: CLLocation) -> GPSFilterDecision {
-        // 1. Validate accuracy
+        // 1. Accuracy check (slightly relaxed for indoor/outdoor daily background tracking)
+        let allowedAccuracy = (activityMode == .daily)
+            ? max(config.maxHorizontalAccuracy, 40.0)
+            : config.maxHorizontalAccuracy
         guard location.horizontalAccuracy >= 0,
-              location.horizontalAccuracy <= config.maxHorizontalAccuracy else {
-            return .rejected(reason: "定位精度不足 (\(Int(location.horizontalAccuracy))m)")
+              location.horizontalAccuracy <= allowedAccuracy else {
+            return .rejected(reason: "室内弱信号已过滤 (±\(Int(location.horizontalAccuracy))m)")
         }
 
-        // 2. Reject stale cached coordinates from CoreLocation startup
+        // 2. Reject stale startup coordinates
         if config.rejectStaleLocations {
             let age = abs(location.timestamp.timeIntervalSinceNow)
-            if age > 15.0 {
+            if age > 20.0 {
                 return .rejected(reason: "过期缓存定位")
             }
         }
 
-        // 3. First valid point establishes origin
+        // 3. First point establishes origin
         guard let previous = lastAcceptedPoint else {
             let initialSpeed = max(0, location.speed)
             let altitude = location.verticalAccuracy >= 0 ? location.altitude : 0
@@ -103,8 +105,8 @@ final class GPSFilter {
 
         // 4. Require monotonically increasing timestamp
         let dt = location.timestamp.timeIntervalSince(previous.timestamp)
-        guard dt > 0.15 else {
-            return .rejected(reason: "时间间隔过短")
+        guard dt > 0.25 else {
+            return .rejected(reason: "采样间隔过短")
         }
 
         // 5. Compute Haversine displacement
@@ -116,11 +118,18 @@ final class GPSFilter {
         // 6. Reject GPS teleport spikes
         let impliedSpeed = deltaDistance / dt
         if impliedSpeed > activityMode.maxPlausibleSpeed {
-            return .rejected(reason: "异常跳点已过滤 (\(String(format: "%.1f", impliedSpeed * 3.6)) km/h)")
+            return .rejected(reason: "异常跳点已过滤")
         }
 
-        // 7. Dynamic stationary anti-drift threshold
-        let dynamicThreshold = max(activityMode.minStepMeters, location.horizontalAccuracy * 0.45)
+        // 7. Split segment cleanly across long indoor/subway gaps (> 5 minutes)
+        if activityMode == .daily && dt > 300 {
+            currentSegmentId += 1
+            recentSpeeds.removeAll()
+        }
+
+        // 8. Dynamic anti-drift threshold (prevents indoor spiderweb jitter!)
+        let accuracyFactor = (activityMode == .daily) ? 0.65 : 0.45
+        let dynamicThreshold = max(activityMode.minStepMeters, location.horizontalAccuracy * accuracyFactor)
         let sensorSpeed = location.speed >= 0 ? location.speed : impliedSpeed
 
         if deltaDistance < dynamicThreshold && sensorSpeed < activityMode.autoPauseSpeedThreshold {
@@ -129,20 +138,19 @@ final class GPSFilter {
                location.timestamp.timeIntervalSince(lastMove) >= config.autoPauseIdleSeconds {
                 if !isAutoPaused {
                     isAutoPaused = true
-                    currentSegmentId += 1
                     recentSpeeds.removeAll()
                     return .autoPaused
                 }
             }
-            return .rejected(reason: "原地微抖动过滤")
+            return .rejected(reason: "静止防漂移过滤")
         }
 
-        // 8. Resuming from auto-pause
+        // 9. Resuming movement
         if isAutoPaused {
             isAutoPaused = false
         }
 
-        // 9. Smooth speed (rolling 3-sample average)
+        // 10. Smooth speed (rolling 3-sample average)
         let rawSpeed = (location.speed >= 0 && location.speed <= activityMode.maxPlausibleSpeed)
             ? location.speed
             : impliedSpeed
@@ -152,15 +160,14 @@ final class GPSFilter {
         }
         let smoothedSpeed = recentSpeeds.reduce(0, +) / Double(recentSpeeds.count)
 
-        // 10. Smooth altitude (EMA) + hysteresis elevation gain/loss
+        // 11. Smooth altitude (EMA) + hysteresis
         var gainDelta: Double = 0
         var lossDelta: Double = 0
         let currentAltitude: Double
 
         if location.verticalAccuracy >= 0 && location.verticalAccuracy <= 30 {
             if let prevAlt = smoothedAltitude {
-                let alpha = 0.25
-                currentAltitude = prevAlt + alpha * (location.altitude - prevAlt)
+                currentAltitude = prevAlt + 0.25 * (location.altitude - prevAlt)
             } else {
                 currentAltitude = location.altitude
             }
@@ -182,8 +189,9 @@ final class GPSFilter {
             currentAltitude = smoothedAltitude ?? previous.altitude
         }
 
-        // 11. Accumulate distance (if we just resumed from a pause gap, don't bridge the paused straight line)
-        let appliedDelta = (previous.segmentId == currentSegmentId) ? deltaDistance : 0
+        // 12. Accumulate distance (don't count straight jump across a >1500m underground/gap split)
+        let isLongUnconnectedGap = (previous.segmentId != currentSegmentId && deltaDistance > 1500)
+        let appliedDelta = isLongUnconnectedGap ? 0 : deltaDistance
         cumulativeDistance += appliedDelta
         lastMovementDate = location.timestamp
 

@@ -8,6 +8,7 @@ final class TrackRouteOverlay: NSObject, MKOverlay {
     let points: [TrackPoint]
     let activityMode: ActivityMode
     let colorMode: RouteColorMode
+    let customRouteColor: UIColor
     let anchorA: RouteAnchor?
     let anchorB: RouteAnchor?
     let boundingMapRect: MKMapRect
@@ -17,12 +18,14 @@ final class TrackRouteOverlay: NSObject, MKOverlay {
         points: [TrackPoint],
         activityMode: ActivityMode,
         colorMode: RouteColorMode,
+        customRouteColor: UIColor,
         anchorA: RouteAnchor?,
         anchorB: RouteAnchor?
     ) {
         self.points = points
         self.activityMode = activityMode
         self.colorMode = colorMode
+        self.customRouteColor = customRouteColor
         self.anchorA = anchorA
         self.anchorB = anchorB
 
@@ -87,7 +90,7 @@ final class TrackRouteOverlayRenderer: MKOverlayRenderer {
         } else {
             let strokeColor = hasSelection
                 ? UIColor.systemGray.withAlphaComponent(baseAlpha)
-                : routeOverlay.activityMode.uiColor.withAlphaComponent(baseAlpha)
+                : routeOverlay.customRouteColor.withAlphaComponent(baseAlpha)
             context.setStrokeColor(strokeColor.cgColor)
             strokeSubpaths(points: points, cgPoints: cgPoints, in: context)
         }
@@ -102,7 +105,7 @@ final class TrackRouteOverlayRenderer: MKOverlayRenderer {
                 let ptA = point(for: MKMapPoint(anchorA.coordinate))
                 let ptB = point(for: MKMapPoint(anchorB.coordinate))
                 context.saveGState()
-                context.setStrokeColor(UIColor.systemOrange.withAlphaComponent(0.65).cgColor)
+                context.setStrokeColor(UIColor(red: 0.92, green: 0.50, blue: 0.34, alpha: 0.65).cgColor)
                 context.setLineWidth(CGFloat(2.4) / safeZoom)
                 context.setLineDash(phase: 0, lengths: [CGFloat(7.0) / safeZoom, CGFloat(5.0) / safeZoom])
                 context.beginPath()
@@ -116,8 +119,8 @@ final class TrackRouteOverlayRenderer: MKOverlayRenderer {
                 context.setLineWidth(CGFloat(11.5) / safeZoom)
                 strokePath(cgPoints: subCG, in: context)
 
-                // Vivid accent path for A -> B
-                context.setStrokeColor(UIColor(red: 0.04, green: 0.52, blue: 0.98, alpha: 1.0).cgColor)
+                // Highlighted A -> B segment in chosen route color
+                context.setStrokeColor(routeOverlay.customRouteColor.cgColor)
                 context.setLineWidth(CGFloat(7.2) / safeZoom)
                 strokePath(cgPoints: subCG, in: context)
             }

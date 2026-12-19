@@ -4,13 +4,16 @@ import UIKit
 
 struct TrackDetailView: View {
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(ThemeManager.self) private var theme
     @Bindable var record: TrackRecord
 
     @State private var points: [TrackPoint] = []
     @State private var waypoints: [TrackWaypoint] = []
+    @State private var places: [PlaceVisit] = []
 
     @State private var mapStyle: MapStyleOption = .standard
-    @State private var colorMode: RouteColorMode = .speed
+    @State private var colorMode: RouteColorMode = .solid
     @State private var milestoneInterval: MilestoneInterval = .oneKm
     @State private var fitTrigger: Int = 0
 
@@ -22,10 +25,12 @@ struct TrackDetailView: View {
 
     // Sheets & Export
     @State private var selectedWaypoint: TrackWaypoint?
+    @State private var selectedPlace: PlaceVisit?
+    @State private var showThemeSheet: Bool = false
     @State private var showEditSheet: Bool = false
     @State private var editTitle: String = ""
     @State private var editNotes: String = ""
-    @State private var editMode: ActivityMode = .walking
+    @State private var editMode: ActivityMode = .daily
 
     @State private var shareItems: [Any] = []
     @State private var showShareSheet: Bool = false
@@ -68,6 +73,9 @@ struct TrackDetailView: View {
                 if rulerModeEnabled {
                     rulerSection
                 }
+                if !places.isEmpty {
+                    placesTimelineSection
+                }
                 summaryGrid
                 if points.count >= 2 {
                     ElevationSpeedChartView(
@@ -86,18 +94,25 @@ struct TrackDetailView: View {
                 }
             }
             .padding(.horizontal, 14)
+            .padding(.top, 6)
             .padding(.bottom, 28)
         }
-        .background(Color(.systemGroupedBackground))
+        .background(theme.pageBackground)
         .navigationTitle(record.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button {
+                        showThemeSheet = true
+                    } label: {
+                        Label("主题、路线颜色与地图地名", systemImage: "paintpalette")
+                    }
+
+                    Button {
                         generatePosterAndShow()
                     } label: {
-                        Label("生成路线海报", systemImage: "photo.artframe")
+                        Label("生成小清新海报", systemImage: "photo.artframe")
                     }
 
                     Button {
@@ -121,7 +136,7 @@ struct TrackDetailView: View {
                         ProgressView()
                     } else {
                         Image(systemName: "ellipsis.circle")
-                            .font(.body.weight(.semibold))
+                            .font(.body.weight(.medium))
                     }
                 }
             }
@@ -131,6 +146,12 @@ struct TrackDetailView: View {
         }
         .sheet(item: $selectedWaypoint) { wp in
             WaypointDetailSheet(waypoint: wp)
+        }
+        .sheet(item: $selectedPlace) { place in
+            PlaceDetailSheet(place: place)
+        }
+        .sheet(isPresented: $showThemeSheet) {
+            ThemePickerSheet(theme: theme)
         }
         .sheet(isPresented: $showEditSheet) {
             editTrackSheet
@@ -143,17 +164,22 @@ struct TrackDetailView: View {
         }
     }
 
-    // MARK: - Interactive Map Section
+    // MARK: - Map Section
 
     private var mapSection: some View {
         ZStack(alignment: .topTrailing) {
             TrackMapView(
                 points: points,
                 waypoints: waypoints,
+                places: places,
                 activityMode: record.activityMode,
                 mapStyle: mapStyle,
                 colorMode: colorMode,
+                routeColorKey: "\(theme.colorTheme.rawValue)-\(theme.routeLineColor.rawValue)",
+                customRouteUIColor: theme.resolvedRouteUIColor,
+                showMapPOIs: theme.showMapPOIs,
                 milestoneInterval: milestoneInterval,
+                appearanceMode: theme.appearanceMode,
                 showsUserLocation: false,
                 followUserLocation: false,
                 userLocation: nil,
@@ -171,12 +197,14 @@ struct TrackDetailView: View {
                 },
                 onSelectWaypoint: { wp in
                     selectedWaypoint = wp
+                },
+                onSelectPlace: { place in
+                    selectedPlace = place
                 }
             )
-            .frame(height: 390)
-            .clipShape(RoundedRectangle(cornerRadius: 20))
+            .frame(height: 380)
+            .clipShape(RoundedRectangle(cornerRadius: 24))
 
-            // Top-right controls
             VStack(spacing: 8) {
                 Button {
                     withAnimation(.snappy) {
@@ -188,18 +216,18 @@ struct TrackDetailView: View {
                     }
                 } label: {
                     HStack(spacing: 5) {
-                        Image(systemName: "ruler.fill")
+                        Image(systemName: "ruler")
                         Text("两点测距")
-                            .font(.caption.bold())
+                            .font(.caption.weight(.semibold))
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
                     .foregroundStyle(rulerModeEnabled ? .white : .primary)
                     .background(
-                        rulerModeEnabled ? AnyShapeStyle(Color.blue) : AnyShapeStyle(.ultraThinMaterial),
+                        rulerModeEnabled ? AnyShapeStyle(theme.accent) : AnyShapeStyle(.ultraThinMaterial),
                         in: Capsule()
                     )
-                    .shadow(color: .black.opacity(0.18), radius: 5, y: 2)
+                    .shadow(color: .black.opacity(0.10), radius: 6, y: 2)
                 }
                 .buttonStyle(.plain)
 
@@ -208,10 +236,10 @@ struct TrackDetailView: View {
                         fitTrigger += 1
                     } label: {
                         Image(systemName: "arrow.up.left.and.arrow.down.right")
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.system(size: 13, weight: .semibold))
                             .frame(width: 36, height: 36)
                             .background(.ultraThinMaterial, in: Circle())
-                            .shadow(color: .black.opacity(0.16), radius: 4, y: 2)
+                            .shadow(color: .black.opacity(0.08), radius: 5, y: 2)
                     }
                     .buttonStyle(.plain)
 
@@ -221,7 +249,7 @@ struct TrackDetailView: View {
                                 Label(style.displayName, systemImage: style.systemImage).tag(style)
                             }
                         }
-                        Picker("路线颜色", selection: $colorMode) {
+                        Picker("路线模式", selection: $colorMode) {
                             ForEach(RouteColorMode.allCases) { mode in
                                 Text(mode.displayName).tag(mode)
                             }
@@ -231,55 +259,45 @@ struct TrackDetailView: View {
                                 Text(interval.displayName).tag(interval)
                             }
                         }
+                        Divider()
+                        Button {
+                            theme.showMapPOIs.toggle()
+                        } label: {
+                            Label(
+                                theme.showMapPOIs ? "隐藏地图详细地名" : "显示地图详细地名",
+                                systemImage: theme.showMapPOIs ? "eye.slash" : "eye"
+                            )
+                        }
+                        Button {
+                            showThemeSheet = true
+                        } label: {
+                            Label("更改路线颜色…", systemImage: "paintpalette")
+                        }
                     } label: {
                         Image(systemName: "square.3.layers.3d")
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.system(size: 13, weight: .semibold))
                             .frame(width: 36, height: 36)
                             .background(.ultraThinMaterial, in: Circle())
-                            .shadow(color: .black.opacity(0.16), radius: 4, y: 2)
+                            .shadow(color: .black.opacity(0.08), radius: 5, y: 2)
                     }
                 }
             }
             .padding(12)
-
-            // Speed color legend pill (bottom-left of map)
-            if colorMode == .speed && segmentMetrics == nil {
-                VStack {
-                    Spacer()
-                    HStack {
-                        HStack(spacing: 6) {
-                            Text("慢")
-                                .font(.caption2.bold())
-                            LinearGradient(
-                                colors: [.green, .yellow, .red],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
-                            .frame(width: 56, height: 6)
-                            .clipShape(Capsule())
-                            Text("快")
-                                .font(.caption2.bold())
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(.ultraThinMaterial, in: Capsule())
-                        Spacer()
-                    }
-                    .padding(10)
-                }
-            }
         }
-        .shadow(color: .black.opacity(0.10), radius: 10, y: 4)
+        .overlay(
+            RoundedRectangle(cornerRadius: 24)
+                .stroke(theme.hairline, lineWidth: 1)
+        )
     }
 
-    // MARK: - Two-Point Segment Ruler Card (核心交互区)
+    // MARK: - Two-Point Segment Ruler Card
 
     private var rulerSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label("两点区间测距尺", systemImage: "ruler.fill")
-                    .font(.headline)
-                    .foregroundStyle(.blue)
+                Label("两点区间测距", systemImage: "ruler")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(theme.accent)
 
                 Spacer()
 
@@ -290,16 +308,17 @@ struct TrackDetailView: View {
                         anchorB = tmp
                     } label: {
                         Label("互换", systemImage: "arrow.left.arrow.right")
-                            .font(.caption.bold())
+                            .font(.caption.weight(.medium))
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
+                    .tint(theme.accent)
 
                     Button("清除") {
                         anchorA = nil
                         anchorB = nil
                     }
-                    .font(.caption.bold())
+                    .font(.caption.weight(.medium))
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
                     .tint(.secondary)
@@ -308,22 +327,22 @@ struct TrackDetailView: View {
                         anchorA = RouteMath.anchor(atDistance: totalDistance * 0.2, in: points)
                         anchorB = RouteMath.anchor(atDistance: totalDistance * 0.65, in: points)
                     }
-                    .font(.caption.bold())
+                    .font(.caption.weight(.semibold))
                     .buttonStyle(.borderedProminent)
+                    .tint(theme.accent)
                     .controlSize(.mini)
                 }
             }
 
             if let metrics = segmentMetrics {
-                // Hero measured distance readout
                 HStack(alignment: .firstTextBaseline) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("A → B 沿线实际距离")
+                        Text("A → B 沿线距离")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Text(TrackFormatters.distance(metrics.alongTrackDistance))
-                            .font(.system(size: 32, weight: .heavy, design: .rounded).monospacedDigit())
-                            .foregroundStyle(.blue)
+                            .font(.system(size: 30, weight: .bold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(theme.accent)
                     }
                     Spacer()
                     VStack(alignment: .trailing, spacing: 2) {
@@ -331,40 +350,37 @@ struct TrackDetailView: View {
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                         Text("\(Int(round(metrics.alongTrackDistance))) m")
-                            .font(.title3.monospacedDigit().bold())
-                            .foregroundStyle(.primary)
+                            .font(.headline.monospacedDigit())
                     }
                 }
 
-                // 4 sub-metrics for A -> B
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                     segmentMiniStat(
                         icon: "line.diagonal",
-                        title: "两点直线距离",
+                        title: "两点直线",
                         value: TrackFormatters.distance(metrics.straightLineDistance),
-                        tint: .orange
+                        tint: FreshPalette.apricot
                     )
                     segmentMiniStat(
-                        icon: "timer",
+                        icon: "clock",
                         title: "区间耗时",
                         value: TrackFormatters.duration(metrics.movingDuration),
-                        tint: .purple
+                        tint: FreshPalette.lavender
                     )
                     segmentMiniStat(
                         icon: "speedometer",
                         title: record.activityMode.speedMetricTitle,
                         value: TrackFormatters.speedOrPace(speedMps: metrics.averageSpeed, mode: record.activityMode),
-                        tint: .teal
+                        tint: FreshPalette.sky
                     )
                     segmentMiniStat(
-                        icon: "mountain.2.fill",
+                        icon: "mountain.2",
                         title: "爬升 / 下降",
                         value: "+\(Int(round(metrics.elevationGain)))m / -\(Int(round(metrics.elevationLoss)))m",
-                        tint: .green
+                        tint: theme.accent
                     )
                 }
 
-                // Dual Range Slider synced with A & B on map
                 VStack(spacing: 4) {
                     DualRangeSlider(
                         lowerValue: sliderABinding,
@@ -373,41 +389,39 @@ struct TrackDetailView: View {
                     )
                     HStack {
                         Text("A: \(TrackFormatters.distance(anchorA?.cumulativeDistance ?? 0))")
-                            .foregroundStyle(.blue)
+                            .foregroundStyle(theme.accent)
                         Spacer()
-                        Text("可拖动 A/B 滑块或在地图上直接点击路线微调")
+                        Text("滑动滑块或轻点路线微调")
                             .foregroundStyle(.tertiary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
                         Spacer()
                         Text("B: \(TrackFormatters.distance(anchorB?.cumulativeDistance ?? totalDistance))")
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(FreshPalette.apricot)
                     }
-                    .font(.caption2.monospacedDigit().weight(.medium))
+                    .font(.caption2.monospacedDigit())
                 }
             } else {
                 HStack(spacing: 10) {
-                    Image(systemName: anchorA == nil ? "hand.tap.fill" : "mappin.and.ellipse")
+                    Image(systemName: anchorA == nil ? "hand.tap" : "mappin.and.ellipse")
                         .font(.title3)
-                        .foregroundStyle(anchorA == nil ? .blue : .orange)
+                        .foregroundStyle(anchorA == nil ? theme.accent : FreshPalette.apricot)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(anchorA == nil ? "点击地图路线上的第 1 个点设为 A 点" : "已选 A 点（\(TrackFormatters.distance(anchorA?.cumulativeDistance ?? 0))），请再点击第 2 个点设为 B 点")
+                        Text(anchorA == nil ? "轻点路线任意位置设 A 点" : "已选 A 点，再轻点另一处设 B 点")
                             .font(.subheadline.weight(.medium))
-                        Text("系统会自动吸附到路线最近点，也支持长按拖动 A/B 标记或点右上角「快速选段」")
+                        Text("自动吸附最近路线点，也可以直接点右上角「快速选段」")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                 }
-                .padding(10)
+                .padding(11)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                .background(theme.subtleSurface, in: RoundedRectangle(cornerRadius: 14))
             }
         }
-        .padding(14)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .padding(16)
+        .background(theme.cardBackground, in: RoundedRectangle(cornerRadius: 20))
         .overlay(
-            RoundedRectangle(cornerRadius: 16)
-                .stroke(Color.blue.opacity(0.24), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 20)
+                .stroke(theme.accent.opacity(0.24), lineWidth: 1)
         )
     }
 
@@ -424,27 +438,92 @@ struct TrackDetailView: View {
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                 Text(value)
-                    .font(.subheadline.monospacedDigit().bold())
+                    .font(.subheadline.monospacedDigit().weight(.semibold))
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
             }
             Spacer(minLength: 0)
         }
         .padding(9)
-        .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 11))
+        .background(theme.subtleSurface, in: RoundedRectangle(cornerRadius: 12))
     }
 
-    // MARK: - Full Trip Summary Grid
+    // MARK: - Visited Places Timeline
+
+    private var placesTimelineSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("当日停留地点 (\(places.count))", systemImage: "mappin.and.ellipse")
+                .font(.subheadline.weight(.semibold))
+
+            VStack(spacing: 0) {
+                ForEach(Array(places.enumerated()), id: \.element.id) { index, place in
+                    Button {
+                        selectedPlace = place
+                    } label: {
+                        HStack(alignment: .top, spacing: 12) {
+                            VStack(spacing: 0) {
+                                Circle()
+                                    .fill(FreshPalette.lavender)
+                                    .frame(width: 9, height: 9)
+                                    .padding(.top, 5)
+                                if index < places.count - 1 {
+                                    Rectangle()
+                                        .fill(FreshPalette.lavender.opacity(0.28))
+                                        .frame(width: 2, height: 34)
+                                }
+                            }
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack {
+                                    Text(place.name)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                    Spacer()
+                                    Text(TrackFormatters.dwellSummary(place.dwellDuration))
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(theme.accent)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(theme.accent.opacity(0.12), in: Capsule())
+                                }
+
+                                HStack(spacing: 6) {
+                                    let arrivalStr = TrackFormatters.hourMinute(place.arrivalDate)
+                                    let departStr = place.departureDate.map { TrackFormatters.hourMinute($0) } ?? "至今"
+                                    Text("\(arrivalStr) - \(departStr)")
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                    if !place.address.isEmpty {
+                                        Text("· \(place.address)")
+                                            .font(.caption)
+                                            .foregroundStyle(.tertiary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                            }
+                            .padding(.bottom, index < places.count - 1 ? 12 : 2)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(16)
+        .background(theme.cardBackground, in: RoundedRectangle(cornerRadius: 20))
+        .overlay(RoundedRectangle(cornerRadius: 20).stroke(theme.hairline, lineWidth: 1))
+    }
+
+    // MARK: - Summary Grid
 
     private var summaryGrid: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Label(record.activityMode.displayName, systemImage: record.activityMode.systemImage)
-                    .font(.caption.bold())
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(.white)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4)
-                    .background(record.activityMode.tintColor, in: Capsule())
+                    .background(theme.accent, in: Capsule())
 
                 Text(TrackFormatters.shortDateTime(record.startDate))
                     .font(.caption)
@@ -452,16 +531,16 @@ struct TrackDetailView: View {
 
                 Spacer()
 
-                Text("\(record.pointCount) 定位点")
+                Text("\(record.pointCount) 点")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
             }
 
             LazyVGrid(
                 columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())],
-                spacing: 10
+                spacing: 8
             ) {
-                summaryCard(title: "总里程", value: TrackFormatters.distance(record.totalDistance))
+                summaryCard(title: "当日总里程", value: TrackFormatters.distance(record.totalDistance))
                 summaryCard(title: "移动时长", value: TrackFormatters.duration(record.movingDuration))
                 summaryCard(
                     title: record.activityMode.speedMetricTitle,
@@ -472,8 +551,9 @@ struct TrackDetailView: View {
                 summaryCard(title: "累计下降", value: "-\(TrackFormatters.elevation(record.elevationLoss))")
             }
         }
-        .padding(14)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .padding(16)
+        .background(theme.cardBackground, in: RoundedRectangle(cornerRadius: 20))
+        .overlay(RoundedRectangle(cornerRadius: 20).stroke(theme.hairline, lineWidth: 1))
     }
 
     private func summaryCard(title: String, value: String) -> some View {
@@ -482,36 +562,36 @@ struct TrackDetailView: View {
                 .font(.caption2)
                 .foregroundStyle(.secondary)
             Text(value)
-                .font(.subheadline.monospacedDigit().bold())
+                .font(.subheadline.monospacedDigit().weight(.semibold))
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
-        .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+        .background(theme.subtleSurface, in: RoundedRectangle(cornerRadius: 12))
     }
 
     // MARK: - Waypoints & Notes
 
     private var waypointsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("途中标记 (\(waypoints.count))", systemImage: "flag.fill")
-                .font(.headline)
+            Label("途中随手标记 (\(waypoints.count))", systemImage: "bookmark.fill")
+                .font(.subheadline.weight(.semibold))
 
             ForEach(waypoints) { wp in
                 Button {
                     selectedWaypoint = wp
                 } label: {
                     HStack(spacing: 12) {
-                        Image(systemName: wp.photoFileName != nil ? "camera.fill" : "mappin.circle.fill")
+                        Image(systemName: wp.photoFileName != nil ? "camera.fill" : "bookmark.circle.fill")
                             .font(.title3)
-                            .foregroundStyle(.purple)
+                            .foregroundStyle(FreshPalette.apricot)
                             .frame(width: 34, height: 34)
-                            .background(Color.purple.opacity(0.12), in: Circle())
+                            .background(FreshPalette.apricot.opacity(0.14), in: Circle())
 
                         VStack(alignment: .leading, spacing: 2) {
                             Text(wp.title)
-                                .font(.subheadline.bold())
+                                .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.primary)
                             if !wp.note.isEmpty {
                                 Text(wp.note)
@@ -524,51 +604,53 @@ struct TrackDetailView: View {
                         Spacer()
 
                         Text(TrackFormatters.distance(wp.distanceOffset))
-                            .font(.caption.monospacedDigit().bold())
+                            .font(.caption.monospacedDigit().weight(.medium))
                             .foregroundStyle(.secondary)
                     }
                     .padding(10)
-                    .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                    .background(theme.subtleSurface, in: RoundedRectangle(cornerRadius: 14))
                 }
                 .buttonStyle(.plain)
             }
         }
-        .padding(14)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .padding(16)
+        .background(theme.cardBackground, in: RoundedRectangle(cornerRadius: 20))
+        .overlay(RoundedRectangle(cornerRadius: 20).stroke(theme.hairline, lineWidth: 1))
     }
 
     private var notesSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Label("行程备注", systemImage: "note.text")
-                .font(.headline)
+            Label("日记备注", systemImage: "note.text")
+                .font(.subheadline.weight(.semibold))
             Text(record.notes)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .padding(16)
+        .background(theme.cardBackground, in: RoundedRectangle(cornerRadius: 20))
+        .overlay(RoundedRectangle(cornerRadius: 20).stroke(theme.hairline, lineWidth: 1))
     }
 
-    // MARK: - Edit & Poster Sheets
+    // MARK: - Sheets
 
     private var editTrackSheet: some View {
         NavigationStack {
             Form {
-                Section("标题与模式") {
-                    TextField("行程标题", text: $editTitle)
-                    Picker("出行模式", selection: $editMode) {
+                Section("标题与标签") {
+                    TextField("今日日记标题", text: $editTitle)
+                    Picker("出行分类", selection: $editMode) {
                         ForEach(ActivityMode.allCases) { mode in
                             Label(mode.displayName, systemImage: mode.systemImage).tag(mode)
                         }
                     }
                 }
-                Section("备注") {
-                    TextField("补充路况、感受或备忘...", text: $editNotes, axis: .vertical)
+                Section("日记随笔") {
+                    TextField("写点今天的记录...", text: $editNotes, axis: .vertical)
                         .lineLimit(3...6)
                 }
             }
-            .navigationTitle("编辑行程")
+            .navigationTitle("编辑足迹日记")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -596,14 +678,14 @@ struct TrackDetailView: View {
                     Image(uiImage: img)
                         .resizable()
                         .scaledToFit()
-                        .clipShape(RoundedRectangle(cornerRadius: 18))
-                        .shadow(color: .black.opacity(0.25), radius: 14, y: 6)
+                        .clipShape(RoundedRectangle(cornerRadius: 20))
+                        .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
                         .padding(.horizontal)
 
                     if let banner = posterSaveBanner {
                         Text(banner)
                             .font(.caption.bold())
-                            .foregroundStyle(.green)
+                            .foregroundStyle(theme.accent)
                     }
 
                     HStack(spacing: 12) {
@@ -616,6 +698,7 @@ struct TrackDetailView: View {
                                 .padding(.vertical, 12)
                         }
                         .buttonStyle(.borderedProminent)
+                        .tint(theme.accent)
 
                         Button {
                             shareItems = [img]
@@ -624,7 +707,7 @@ struct TrackDetailView: View {
                                 showShareSheet = true
                             }
                         } label: {
-                            Label("系统分享", systemImage: "square.and.arrow.up")
+                            Label("分享", systemImage: "square.and.arrow.up")
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 12)
                         }
@@ -634,7 +717,8 @@ struct TrackDetailView: View {
                 }
             }
             .padding(.vertical)
-            .navigationTitle("路线分享海报")
+            .background(theme.pageBackground)
+            .navigationTitle("每日足迹海报")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -649,8 +733,8 @@ struct TrackDetailView: View {
     private func loadDecodedData() {
         points = record.decodedPoints()
         waypoints = record.decodedWaypoints()
+        places = record.decodedPlaces()
         fitTrigger += 1
-        // Pre-select a helpful sample interval on demo tracks so user immediately sees A/B ruler in action
         if record.isDemo && anchorA == nil && anchorB == nil && points.count >= 4 {
             let total = points.last?.cumulativeDistance ?? 0
             anchorA = RouteMath.anchor(atDistance: total * 0.18, in: points)
@@ -680,7 +764,7 @@ struct TrackDetailView: View {
             shareItems = [url]
             showShareSheet = true
         } catch {
-            // Silently ignore write error
+            // Ignore write errors
         }
     }
 
@@ -688,12 +772,16 @@ struct TrackDetailView: View {
         guard !isGeneratingPoster else { return }
         isGeneratingPoster = true
         posterSaveBanner = nil
+        let isDarkPoster = (theme.appearanceMode == .dark) || (theme.appearanceMode == .system && colorScheme == .dark)
         Task {
             let image = await PosterGenerator.generatePoster(
                 for: record,
                 points: points,
                 colorMode: colorMode,
-                mapStyle: mapStyle
+                routeUIColor: theme.resolvedRouteUIColor,
+                mapStyle: mapStyle,
+                showMapPOIs: theme.showMapPOIs,
+                isDark: isDarkPoster
             )
             await MainActor.run {
                 isGeneratingPoster = false

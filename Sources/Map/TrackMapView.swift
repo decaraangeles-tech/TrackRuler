@@ -6,10 +6,15 @@ import UIKit
 struct TrackMapView: UIViewRepresentable {
     let points: [TrackPoint]
     let waypoints: [TrackWaypoint]
+    let places: [PlaceVisit]
     let activityMode: ActivityMode
     let mapStyle: MapStyleOption
     let colorMode: RouteColorMode
+    let routeColorKey: String
+    let customRouteUIColor: UIColor
+    let showMapPOIs: Bool
     let milestoneInterval: MilestoneInterval
+    let appearanceMode: AppAppearanceMode
     let showsUserLocation: Bool
     let followUserLocation: Bool
     let userLocation: CLLocation?
@@ -26,8 +31,9 @@ struct TrackMapView: UIViewRepresentable {
 
     // Callbacks
     var onTapRouteAnchor: ((RouteAnchor) -> Void)?
-    var onDragRulerAnchor: ((Bool, RouteAnchor) -> Void)? // (isAnchorA, snappedAnchor)
+    var onDragRulerAnchor: ((Bool, RouteAnchor) -> Void)?
     var onSelectWaypoint: ((TrackWaypoint) -> Void)?
+    var onSelectPlace: ((PlaceVisit) -> Void)?
     var onUserPannedMap: (() -> Void)?
 
     func makeCoordinator() -> Coordinator {
@@ -42,7 +48,8 @@ struct TrackMapView: UIViewRepresentable {
         mapView.showsUserLocation = showsUserLocation
         mapView.isRotateEnabled = true
         mapView.isPitchEnabled = false
-        applyMapStyle(mapStyle, to: mapView)
+        mapView.overrideUserInterfaceStyle = appearanceMode.uiInterfaceStyle
+        applyMapStyle(mapStyle, showPOIs: showMapPOIs, to: mapView)
 
         let tapRecognizer = UITapGestureRecognizer(
             target: context.coordinator,
@@ -51,7 +58,6 @@ struct TrackMapView: UIViewRepresentable {
         tapRecognizer.cancelsTouchesInView = false
         mapView.addGestureRecognizer(tapRecognizer)
 
-        // Default region (Hangzhou / East China) until GPS or route bounds arrive
         let defaultRegion = MKCoordinateRegion(
             center: CLLocationCoordinate2D(latitude: 30.25, longitude: 120.15),
             latitudinalMeters: 3000,
@@ -70,17 +76,23 @@ struct TrackMapView: UIViewRepresentable {
             mapView.showsUserLocation = showsUserLocation
         }
 
-        if coord.lastMapStyle != mapStyle {
-            applyMapStyle(mapStyle, to: mapView)
-            coord.lastMapStyle = mapStyle
+        if mapView.overrideUserInterfaceStyle != appearanceMode.uiInterfaceStyle {
+            mapView.overrideUserInterfaceStyle = appearanceMode.uiInterfaceStyle
         }
 
-        // Redraw route overlay only when relevant inputs actually change (prevents 1s clock flicker)
+        if coord.lastMapStyle != mapStyle || coord.lastShowMapPOIs != showMapPOIs {
+            applyMapStyle(mapStyle, showPOIs: showMapPOIs, to: mapView)
+            coord.lastMapStyle = mapStyle
+            coord.lastShowMapPOIs = showMapPOIs
+        }
+
+        // Redraw route overlay only when inputs change
         let routeKey = RouteRenderKey(
             pointCount: points.count,
             lastPointID: points.last?.id,
             activityMode: activityMode,
             colorMode: colorMode,
+            routeColorKey: routeColorKey,
             anchorA: anchorA,
             anchorB: anchorB
         )
@@ -96,6 +108,7 @@ struct TrackMapView: UIViewRepresentable {
                     points: points,
                     activityMode: activityMode,
                     colorMode: colorMode,
+                    customRouteColor: customRouteUIColor,
                     anchorA: anchorA,
                     anchorB: anchorB
                 )
@@ -103,12 +116,13 @@ struct TrackMapView: UIViewRepresentable {
             }
         }
 
-        // Update static annotations (start, end, milestones, waypoints) only when changed
+        // Update static annotations only when changed
         let annotationKey = AnnotationRenderKey(
             pointCount: points.count,
             firstPointID: points.first?.id,
             lastPointID: points.last?.id,
             waypointIDs: waypoints.map(\.id),
+            placeSignature: places.map { "\($0.id.uuidString):\($0.name)" },
             milestoneInterval: milestoneInterval,
             showsEndMarker: !followUserLocation
         )
@@ -117,7 +131,7 @@ struct TrackMapView: UIViewRepresentable {
             coord.lastAnnotationKey = annotationKey
             let stale = mapView.annotations.compactMap { $0 as? TrackAnnotation }.filter { ann in
                 switch ann.kind {
-                case .start, .end, .milestone, .waypoint: return true
+                case .start, .end, .milestone, .waypoint, .placeVisit: return true
                 case .rulerA, .rulerB, .chartCursor: return false
                 }
             }
@@ -136,6 +150,16 @@ struct TrackMapView: UIViewRepresentable {
                     newAnnotations.append(TrackAnnotation(kind: .milestone(m.label), coordinate: m.coordinate))
                 }
             }
+            for place in places {
+                newAnnotations.append(
+                    TrackAnnotation(
+                        kind: .placeVisit(place),
+                        coordinate: place.coordinate,
+                        title: place.name,
+                        subtitle: place.address
+                    )
+                )
+            }
             for wp in waypoints {
                 newAnnotations.append(
                     TrackAnnotation(
@@ -149,33 +173,30 @@ struct TrackMapView: UIViewRepresentable {
             mapView.addAnnotations(newAnnotations)
         }
 
-        // Update dynamic Ruler A / B and Chart Cursor pins smoothly
         syncRulerPin(kind: .rulerA, targetAnchor: anchorA, in: mapView, existing: &coord.rulerAAnnotation)
         syncRulerPin(kind: .rulerB, targetAnchor: anchorB, in: mapView, existing: &coord.rulerBAnnotation)
         syncRulerPin(kind: .chartCursor, targetAnchor: chartCursorAnchor, in: mapView, existing: &coord.chartCursorAnnotation)
 
-        // Camera: Fit route trigger
         if coord.lastFitTrigger != fitRouteTrigger, points.count >= 2 {
             coord.lastFitTrigger = fitRouteTrigger
             fitRoute(points: points, in: mapView, animated: coord.hasPerformedInitialCameraMove)
             coord.hasPerformedInitialCameraMove = true
         }
 
-        // Camera: Re-center on user trigger or live follow
         if coord.lastRecenterTrigger != recenterUserTrigger {
             coord.lastRecenterTrigger = recenterUserTrigger
             if let loc = userLocation ?? mapView.userLocation.location {
                 let region = MKCoordinateRegion(
                     center: loc.coordinate,
-                    latitudinalMeters: 650,
-                    longitudinalMeters: 650
+                    latitudinalMeters: 700,
+                    longitudinalMeters: 700
                 )
                 mapView.setRegion(region, animated: true)
                 coord.hasPerformedInitialCameraMove = true
             }
         } else if followUserLocation, let latestCoord = points.last?.coordinate ?? userLocation?.coordinate {
             if !coord.hasPerformedInitialCameraMove {
-                let region = MKCoordinateRegion(center: latestCoord, latitudinalMeters: 650, longitudinalMeters: 650)
+                let region = MKCoordinateRegion(center: latestCoord, latitudinalMeters: 700, longitudinalMeters: 700)
                 mapView.setRegion(region, animated: false)
                 coord.hasPerformedInitialCameraMove = true
             } else {
@@ -216,30 +237,33 @@ struct TrackMapView: UIViewRepresentable {
     private func fitRoute(points: [TrackPoint], in mapView: MKMapView, animated: Bool) {
         let coords = points.map(\.coordinate)
         guard let rect = RouteMath.boundingMapRect(for: coords) else { return }
-        let padding = UIEdgeInsets(top: 120, left: 44, bottom: 260, right: 44)
+        let padding = UIEdgeInsets(top: 110, left: 44, bottom: 250, right: 44)
         mapView.setVisibleMapRect(rect, edgePadding: padding, animated: animated)
     }
 
-    private func applyMapStyle(_ style: MapStyleOption, to mapView: MKMapView) {
+    private func applyMapStyle(_ style: MapStyleOption, showPOIs: Bool, to mapView: MKMapView) {
+        let poiFilter: MKPointOfInterestFilter = showPOIs ? .includingAll : .excludingAll
         switch style {
         case .standard:
-            let cfg = MKStandardMapConfiguration(elevationStyle: .flat, emphasisStyle: .default)
+            let cfg = MKStandardMapConfiguration(elevationStyle: .flat, emphasisStyle: .muted)
             cfg.showsTraffic = false
+            cfg.pointOfInterestFilter = poiFilter
             mapView.preferredConfiguration = cfg
         case .satellite:
             mapView.preferredConfiguration = MKImageryMapConfiguration(elevationStyle: .flat)
         case .hybrid:
-            mapView.preferredConfiguration = MKHybridMapConfiguration(elevationStyle: .flat)
+            let cfg = MKHybridMapConfiguration(elevationStyle: .flat)
+            cfg.pointOfInterestFilter = poiFilter
+            mapView.preferredConfiguration = cfg
         }
     }
-
-    // MARK: - Keys for Efficient Diffing
 
     struct RouteRenderKey: Equatable {
         let pointCount: Int
         let lastPointID: UUID?
         let activityMode: ActivityMode
         let colorMode: RouteColorMode
+        let routeColorKey: String
         let anchorA: RouteAnchor?
         let anchorB: RouteAnchor?
     }
@@ -249,15 +273,15 @@ struct TrackMapView: UIViewRepresentable {
         let firstPointID: UUID?
         let lastPointID: UUID?
         let waypointIDs: [UUID]
+        let placeSignature: [String]
         let milestoneInterval: MilestoneInterval
         let showsEndMarker: Bool
     }
 
-    // MARK: - Coordinator
-
     final class Coordinator: NSObject, MKMapViewDelegate {
         var parent: TrackMapView
         var lastMapStyle: MapStyleOption?
+        var lastShowMapPOIs: Bool?
         var lastRouteKey: RouteRenderKey?
         var lastAnnotationKey: AnnotationRenderKey?
         var lastFitTrigger: Int = -1
@@ -281,7 +305,6 @@ struct TrackMapView: UIViewRepresentable {
             }
 
             let tapPoint = gesture.location(in: mapView)
-            // Avoid intercepting taps intended for waypoint or ruler annotation pins
             if let hit = mapView.hitTest(tapPoint, with: nil), hit is MKAnnotationView {
                 return
             }
@@ -313,6 +336,7 @@ struct TrackMapView: UIViewRepresentable {
             case .end: reuseID = "ann.end"
             case .milestone: reuseID = "ann.milestone"
             case .waypoint: reuseID = "ann.waypoint"
+            case .placeVisit: reuseID = "ann.place"
             case .rulerA: reuseID = "ann.rulerA"
             case .rulerB: reuseID = "ann.rulerB"
             case .chartCursor: reuseID = "ann.cursor"
@@ -329,9 +353,9 @@ struct TrackMapView: UIViewRepresentable {
             case .start:
                 view.image = TrackAnnotationBadgeFactory.circleBadge(
                     text: "起",
-                    fill: UIColor(red: 0.06, green: 0.72, blue: 0.51, alpha: 1),
-                    size: 28,
-                    fontSize: 12
+                    fill: UIColor(red: 0.25, green: 0.67, blue: 0.54, alpha: 1),
+                    size: 26,
+                    fontSize: 11
                 )
                 view.displayPriority = .required
                 view.zPriority = MKAnnotationViewZPriority(rawValue: 600)
@@ -339,9 +363,9 @@ struct TrackMapView: UIViewRepresentable {
             case .end:
                 view.image = TrackAnnotationBadgeFactory.circleBadge(
                     text: "终",
-                    fill: UIColor(red: 0.94, green: 0.27, blue: 0.27, alpha: 1),
-                    size: 28,
-                    fontSize: 12
+                    fill: UIColor(red: 0.92, green: 0.50, blue: 0.34, alpha: 1),
+                    size: 26,
+                    fontSize: 11
                 )
                 view.displayPriority = .required
                 view.zPriority = MKAnnotationViewZPriority(rawValue: 600)
@@ -351,15 +375,20 @@ struct TrackMapView: UIViewRepresentable {
                 view.displayPriority = .defaultLow
                 view.zPriority = MKAnnotationViewZPriority(rawValue: 400)
 
+            case .placeVisit(let place):
+                view.image = TrackAnnotationBadgeFactory.placeVisitPill(name: place.name)
+                view.displayPriority = .defaultHigh
+                view.zPriority = MKAnnotationViewZPriority(rawValue: 750)
+
             case .waypoint(let wp):
                 view.image = TrackAnnotationBadgeFactory.waypointPin(hasPhoto: wp.photoFileName != nil)
                 view.displayPriority = .defaultHigh
-                view.zPriority = MKAnnotationViewZPriority(rawValue: 700)
+                view.zPriority = MKAnnotationViewZPriority(rawValue: 720)
 
             case .rulerA:
                 view.image = TrackAnnotationBadgeFactory.circleBadge(
                     text: "A",
-                    fill: UIColor(red: 0.04, green: 0.52, blue: 0.98, alpha: 1),
+                    fill: UIColor(red: 0.25, green: 0.67, blue: 0.54, alpha: 1),
                     size: 36,
                     fontSize: 16
                 )
@@ -370,7 +399,7 @@ struct TrackMapView: UIViewRepresentable {
             case .rulerB:
                 view.image = TrackAnnotationBadgeFactory.circleBadge(
                     text: "B",
-                    fill: UIColor(red: 0.98, green: 0.45, blue: 0.09, alpha: 1),
+                    fill: UIColor(red: 0.92, green: 0.50, blue: 0.34, alpha: 1),
                     size: 36,
                     fontSize: 16
                 )
@@ -389,9 +418,15 @@ struct TrackMapView: UIViewRepresentable {
 
         func mapView(_ mapView: MKMapView, didSelect view: MKAnnotationView) {
             guard let trackAnn = view.annotation as? TrackAnnotation else { return }
-            if case .waypoint(let wp) = trackAnn.kind {
+            switch trackAnn.kind {
+            case .waypoint(let wp):
                 parent.onSelectWaypoint?(wp)
                 mapView.deselectAnnotation(trackAnn, animated: false)
+            case .placeVisit(let place):
+                parent.onSelectPlace?(place)
+                mapView.deselectAnnotation(trackAnn, animated: false)
+            default:
+                break
             }
         }
 
@@ -424,7 +459,6 @@ struct TrackMapView: UIViewRepresentable {
         }
 
         func mapView(_ mapView: MKMapView, regionWillChangeAnimated animated: Bool) {
-            // Detect user manual pan/zoom gesture to stop forced auto-follow
             if let gestureRecognizers = mapView.subviews.first?.gestureRecognizers {
                 let isUserGesture = gestureRecognizers.contains {
                     $0.state == .began || $0.state == .changed

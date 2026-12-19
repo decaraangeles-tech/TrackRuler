@@ -473,4 +473,20 @@ enum TrackFormatters {
         df.dateFormat = "HH:mm:ss"
         return df.string(from: date)
     }
+
+    static func hourMinute(_ date: Date) -> String {
+        let df = DateFormatter()
+        df.dateFormat = "HH:mm"
+        return df.string(from: date)
+    }
+
+    static func dwellSummary(_ seconds: TimeInterval) -> String {
+        let mins = max(1, Int(round(seconds / 60.0)))
+        if mins >= 60 {
+            let h = mins / 60
+            let m = mins % 60
+            return m > 0 ? "\(h)小时\(m)分" : "\(h)小时"
+        }
+        return "\(mins)分钟"
+    }
 }

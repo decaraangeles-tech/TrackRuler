@@ -8,7 +8,10 @@ enum PosterGenerator {
         for record: TrackRecord,
         points: [TrackPoint],
         colorMode: RouteColorMode,
-        mapStyle: MapStyleOption
+        routeUIColor: UIColor,
+        mapStyle: MapStyleOption,
+        showMapPOIs: Bool,
+        isDark: Bool
     ) async -> UIImage? {
         guard points.count >= 2,
               let rect = RouteMath.boundingMapRect(for: points.map(\.coordinate)) else {
@@ -16,23 +19,30 @@ enum PosterGenerator {
         }
 
         let posterSize = CGSize(width: 1080, height: 1440)
-        let mapSize = CGSize(width: 1080, height: 1040)
+        let mapSize = CGSize(width: 1080, height: 1020)
 
         let options = MKMapSnapshotter.Options()
-        // Expand bounding rect cleanly for snapshot margins
-        let padX = max(rect.size.width * 0.22, 450)
-        let padY = max(rect.size.height * 0.25, 450)
+        let padX = max(rect.size.width * 0.24, 450)
+        let padY = max(rect.size.height * 0.26, 450)
         options.mapRect = rect.insetBy(dx: -padX, dy: -padY)
         options.size = mapSize
-        options.traitCollection = UITraitCollection(displayScale: 2.0)
+        options.traitCollection = UITraitCollection(traitsFrom: [
+            UITraitCollection(displayScale: 2.0),
+            UITraitCollection(userInterfaceStyle: isDark ? .dark : .light)
+        ])
 
+        let poiFilter: MKPointOfInterestFilter = showMapPOIs ? .includingAll : .excludingAll
         switch mapStyle {
         case .standard:
-            options.preferredConfiguration = MKStandardMapConfiguration(elevationStyle: .flat)
+            let cfg = MKStandardMapConfiguration(elevationStyle: .flat, emphasisStyle: .muted)
+            cfg.pointOfInterestFilter = poiFilter
+            options.preferredConfiguration = cfg
         case .satellite:
             options.preferredConfiguration = MKImageryMapConfiguration(elevationStyle: .flat)
         case .hybrid:
-            options.preferredConfiguration = MKHybridMapConfiguration(elevationStyle: .flat)
+            let cfg = MKHybridMapConfiguration(elevationStyle: .flat)
+            cfg.pointOfInterestFilter = poiFilter
+            options.preferredConfiguration = cfg
         }
 
         let snapshotter = MKMapSnapshotter(options: options)
@@ -47,23 +57,30 @@ enum PosterGenerator {
         format.scale = 1.0
         let renderer = UIGraphicsImageRenderer(size: posterSize, format: format)
 
+        let bgColor = isDark
+            ? UIColor(red: 0.075, green: 0.102, blue: 0.096, alpha: 1.0)
+            : UIColor(red: 0.968, green: 0.978, blue: 0.968, alpha: 1.0)
+        let primaryText = isDark
+            ? UIColor(red: 0.94, green: 0.97, blue: 0.95, alpha: 1.0)
+            : UIColor(red: 0.12, green: 0.20, blue: 0.18, alpha: 1.0)
+        let secondaryText = isDark
+            ? UIColor(red: 0.65, green: 0.75, blue: 0.72, alpha: 1.0)
+            : UIColor(red: 0.42, green: 0.51, blue: 0.48, alpha: 1.0)
+        let accentColor = routeUIColor
+
         return renderer.image { ctx in
             let cg = ctx.cgContext
 
-            // 1. Background fill
-            UIColor(red: 0.06, green: 0.09, blue: 0.15, alpha: 1.0).setFill()
+            bgColor.setFill()
             cg.fill(CGRect(origin: .zero, size: posterSize))
 
-            // 2. Map snapshot
             snapshot.image.draw(in: CGRect(origin: .zero, size: mapSize))
 
-            // 3. Draw route polyline onto snapshot
             let screenPts = points.map { snapshot.point(for: $0.coordinate) }
             cg.saveGState()
             cg.setLineCap(.round)
             cg.setLineJoin(.round)
 
-            // Outer white halo
             cg.setStrokeColor(UIColor.white.withAlphaComponent(0.92).cgColor)
             cg.setLineWidth(14)
             strokeSegments(points: points, screenPts: screenPts, in: cg)
@@ -79,25 +96,24 @@ enum PosterGenerator {
                     cg.strokePath()
                 }
             } else {
-                cg.setStrokeColor(record.activityMode.uiColor.cgColor)
+                cg.setStrokeColor(accentColor.cgColor)
                 cg.setLineWidth(9)
                 strokeSegments(points: points, screenPts: screenPts, in: cg)
             }
 
-            // Start & End dots
             if let firstPt = screenPts.first {
-                drawDot(at: firstPt, fill: UIColor(red: 0.06, green: 0.72, blue: 0.51, alpha: 1), in: cg)
+                drawDot(at: firstPt, fill: accentColor, in: cg)
             }
             if let lastPt = screenPts.last {
-                drawDot(at: lastPt, fill: UIColor(red: 0.94, green: 0.27, blue: 0.27, alpha: 1), in: cg)
+                drawDot(at: lastPt, fill: UIColor(red: 0.92, green: 0.50, blue: 0.34, alpha: 1), in: cg)
             }
             cg.restoreGState()
 
-            // 4. Smooth dark transition gradient into bottom info panel
+            // Soft airy fade into bottom editorial card
             let gradColors = [
-                UIColor(red: 0.06, green: 0.09, blue: 0.15, alpha: 0.0).cgColor,
-                UIColor(red: 0.06, green: 0.09, blue: 0.15, alpha: 0.95).cgColor,
-                UIColor(red: 0.06, green: 0.09, blue: 0.15, alpha: 1.0).cgColor
+                bgColor.withAlphaComponent(0.0).cgColor,
+                bgColor.withAlphaComponent(0.95).cgColor,
+                bgColor.cgColor
             ] as CFArray
             if let gradient = CGGradient(
                 colorsSpace: CGColorSpaceCreateDeviceRGB(),
@@ -106,75 +122,77 @@ enum PosterGenerator {
             ) {
                 cg.drawLinearGradient(
                     gradient,
-                    start: CGPoint(x: 0, y: 780),
-                    end: CGPoint(x: 0, y: 1080),
+                    start: CGPoint(x: 0, y: 760),
+                    end: CGPoint(x: 0, y: 1050),
                     options: []
                 )
             }
 
-            // 5. Typography & Stats Panel
-            let marginX: CGFloat = 68
-
-            // Mode badge pill
+            let marginX: CGFloat = 72
             let badgeText = "\(record.activityMode.displayName) · \(TrackFormatters.shortDateTime(record.startDate))"
-            let badgeAttrs: [NSAttributedString.Key: Any] = [
-                .font: UIFont.systemFont(ofSize: 28, weight: .semibold),
-                .foregroundColor: UIColor(red: 0.45, green: 0.78, blue: 1.0, alpha: 1.0)
-            ]
-            NSAttributedString(string: badgeText, attributes: badgeAttrs)
-                .draw(at: CGPoint(x: marginX, y: 985))
+            NSAttributedString(
+                string: badgeText,
+                attributes: [
+                    .font: UIFont.systemFont(ofSize: 26, weight: .semibold),
+                    .foregroundColor: accentColor
+                ]
+            ).draw(at: CGPoint(x: marginX, y: 970))
 
-            // Title
-            let titleAttrs: [NSAttributedString.Key: Any] = [
-                .font: UIFont.systemFont(ofSize: 48, weight: .bold),
-                .foregroundColor: UIColor.white
-            ]
-            NSAttributedString(string: record.title, attributes: titleAttrs)
-                .draw(in: CGRect(x: marginX, y: 1032, width: posterSize.width - marginX * 2, height: 64))
+            NSAttributedString(
+                string: record.title,
+                attributes: [
+                    .font: UIFont.systemFont(ofSize: 44, weight: .bold),
+                    .foregroundColor: primaryText
+                ]
+            ).draw(in: CGRect(x: marginX, y: 1018, width: posterSize.width - marginX * 2, height: 60))
 
-            // Giant Distance Hero
-            let distStr = TrackFormatters.distance(record.totalDistance)
-            let distAttrs: [NSAttributedString.Key: Any] = [
-                .font: UIFont.monospacedDigitSystemFont(ofSize: 88, weight: .heavy),
-                .foregroundColor: UIColor.white
-            ]
-            NSAttributedString(string: distStr, attributes: distAttrs)
-                .draw(at: CGPoint(x: marginX, y: 1110))
+            NSAttributedString(
+                string: TrackFormatters.distance(record.totalDistance),
+                attributes: [
+                    .font: UIFont.monospacedDigitSystemFont(ofSize: 84, weight: .heavy),
+                    .foregroundColor: primaryText
+                ]
+            ).draw(at: CGPoint(x: marginX, y: 1094))
 
-            // Divider
-            UIColor.white.withAlphaComponent(0.14).setFill()
-            cg.fill(CGRect(x: marginX, y: 1235, width: posterSize.width - marginX * 2, height: 2))
+            secondaryText.withAlphaComponent(0.22).setFill()
+            cg.fill(CGRect(x: marginX, y: 1222, width: posterSize.width - marginX * 2, height: 2))
 
-            // 3-Column Metrics Row
+            let placesCount = record.decodedPlaces().count
             let stats: [(String, String)] = [
                 ("移动时长", TrackFormatters.duration(record.movingDuration)),
-                (record.activityMode.speedMetricTitle, TrackFormatters.speedOrPace(speedMps: record.averageSpeed, mode: record.activityMode)),
+                (placesCount > 0 ? "停留地点" : record.activityMode.speedMetricTitle,
+                 placesCount > 0 ? "\(placesCount) 处" : TrackFormatters.speedOrPace(speedMps: record.averageSpeed, mode: record.activityMode)),
                 ("累计爬升", "+\(TrackFormatters.elevation(record.elevationGain))")
             ]
 
             let colWidth = (posterSize.width - marginX * 2) / 3.0
             for (idx, item) in stats.enumerated() {
                 let x = marginX + CGFloat(idx) * colWidth
-                let labelAttrs: [NSAttributedString.Key: Any] = [
-                    .font: UIFont.systemFont(ofSize: 24, weight: .medium),
-                    .foregroundColor: UIColor.white.withAlphaComponent(0.6)
-                ]
-                let valueAttrs: [NSAttributedString.Key: Any] = [
-                    .font: UIFont.monospacedDigitSystemFont(ofSize: 36, weight: .bold),
-                    .foregroundColor: UIColor.white
-                ]
-                NSAttributedString(string: item.0, attributes: labelAttrs).draw(at: CGPoint(x: x, y: 1264))
-                NSAttributedString(string: item.1, attributes: valueAttrs).draw(at: CGPoint(x: x, y: 1304))
+                NSAttributedString(
+                    string: item.0,
+                    attributes: [
+                        .font: UIFont.systemFont(ofSize: 23, weight: .medium),
+                        .foregroundColor: secondaryText
+                    ]
+                ).draw(at: CGPoint(x: x, y: 1252))
+                NSAttributedString(
+                    string: item.1,
+                    attributes: [
+                        .font: UIFont.monospacedDigitSystemFont(ofSize: 36, weight: .bold),
+                        .foregroundColor: primaryText
+                    ]
+                ).draw(at: CGPoint(x: x, y: 1292))
             }
 
-            // Footer watermark
-            let brandAttrs: [NSAttributedString.Key: Any] = [
-                .font: UIFont.systemFont(ofSize: 22, weight: .semibold),
-                .foregroundColor: UIColor.white.withAlphaComponent(0.38)
-            ]
-            let brand = NSAttributedString(string: "迹尺 · TrackRuler", attributes: brandAttrs)
+            let brand = NSAttributedString(
+                string: "迹尺 · 每日足迹日记",
+                attributes: [
+                    .font: UIFont.systemFont(ofSize: 22, weight: .medium),
+                    .foregroundColor: secondaryText.withAlphaComponent(0.75)
+                ]
+            )
             let bSize = brand.size()
-            brand.draw(at: CGPoint(x: posterSize.width - marginX - bSize.width, y: 1384))
+            brand.draw(at: CGPoint(x: posterSize.width - marginX - bSize.width, y: 1380))
         }
     }
 
@@ -191,7 +209,7 @@ enum PosterGenerator {
     }
 
     private static func drawDot(at center: CGPoint, fill: UIColor, in cg: CGContext) {
-        let outer = CGRect(x: center.x - 16, y: center.y - 16, width: 32, height: 32)
+        let outer = CGRect(x: center.x - 15, y: center.y - 15, width: 30, height: 30)
         UIColor.white.setFill()
         cg.fillEllipse(in: outer)
         let inner = outer.insetBy(dx: 5, dy: 5)

@@ -7,6 +7,8 @@ struct FootprintMapView: UIViewRepresentable {
     let entries: [FootprintTrackEntry]
     let selectedTrackID: UUID?
     let mapStyle: MapStyleOption
+    let showMapPOIs: Bool
+    let appearanceMode: AppAppearanceMode
     let fitAllTrigger: Int
     var onSelectTrackID: ((UUID) -> Void)?
 
@@ -20,7 +22,8 @@ struct FootprintMapView: UIViewRepresentable {
         mapView.showsCompass = true
         mapView.showsScale = true
         mapView.showsUserLocation = true
-        applyMapStyle(mapStyle, to: mapView)
+        mapView.overrideUserInterfaceStyle = appearanceMode.uiInterfaceStyle
+        applyMapStyle(mapStyle, showPOIs: showMapPOIs, to: mapView)
 
         let tap = UITapGestureRecognizer(
             target: context.coordinator,
@@ -36,9 +39,14 @@ struct FootprintMapView: UIViewRepresentable {
         let coord = context.coordinator
         coord.parent = self
 
-        if coord.lastMapStyle != mapStyle {
-            applyMapStyle(mapStyle, to: mapView)
+        if mapView.overrideUserInterfaceStyle != appearanceMode.uiInterfaceStyle {
+            mapView.overrideUserInterfaceStyle = appearanceMode.uiInterfaceStyle
+        }
+
+        if coord.lastMapStyle != mapStyle || coord.lastShowMapPOIs != showMapPOIs {
+            applyMapStyle(mapStyle, showPOIs: showMapPOIs, to: mapView)
             coord.lastMapStyle = mapStyle
+            coord.lastShowMapPOIs = showMapPOIs
         }
 
         let fingerprint = FootprintFingerprint(
@@ -75,14 +83,19 @@ struct FootprintMapView: UIViewRepresentable {
         mapView.setVisibleMapRect(rect, edgePadding: padding, animated: animated)
     }
 
-    private func applyMapStyle(_ style: MapStyleOption, to mapView: MKMapView) {
+    private func applyMapStyle(_ style: MapStyleOption, showPOIs: Bool, to mapView: MKMapView) {
+        let poiFilter: MKPointOfInterestFilter = showPOIs ? .includingAll : .excludingAll
         switch style {
         case .standard:
-            mapView.preferredConfiguration = MKStandardMapConfiguration(elevationStyle: .flat)
+            let cfg = MKStandardMapConfiguration(elevationStyle: .flat, emphasisStyle: .muted)
+            cfg.pointOfInterestFilter = poiFilter
+            mapView.preferredConfiguration = cfg
         case .satellite:
             mapView.preferredConfiguration = MKImageryMapConfiguration(elevationStyle: .flat)
         case .hybrid:
-            mapView.preferredConfiguration = MKHybridMapConfiguration(elevationStyle: .flat)
+            let cfg = MKHybridMapConfiguration(elevationStyle: .flat)
+            cfg.pointOfInterestFilter = poiFilter
+            mapView.preferredConfiguration = cfg
         }
     }
 
@@ -94,6 +107,7 @@ struct FootprintMapView: UIViewRepresentable {
     final class Coordinator: NSObject, MKMapViewDelegate {
         var parent: FootprintMapView
         var lastMapStyle: MapStyleOption?
+        var lastShowMapPOIs: Bool?
         var lastFingerprint: FootprintFingerprint?
         var lastFitTrigger: Int = -1
         var hasFittedOnce = false

@@ -13,7 +13,7 @@ struct TrackPoint: Codable, Hashable, Identifiable {
     let speed: Double               // m/s (>= 0)
     let horizontalAccuracy: Double  // meters
     let cumulativeDistance: Double  // meters along route from start
-    let segmentId: Int              // increments across pause breaks
+    let segmentId: Int              // increments across pause / underground gaps
 
     init(
         id: UUID = UUID(),
@@ -76,6 +76,48 @@ struct TrackWaypoint: Codable, Hashable, Identifiable {
 
     var coordinate: CLLocationCoordinate2D {
         CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+    }
+}
+
+// MARK: - Place Visit (每日自动识别的停留地点)
+
+struct PlaceVisit: Codable, Hashable, Identifiable {
+    let id: UUID
+    var name: String
+    var address: String
+    let latitude: Double
+    let longitude: Double
+    let arrivalDate: Date
+    var departureDate: Date?
+    let distanceOffset: Double
+
+    init(
+        id: UUID = UUID(),
+        name: String,
+        address: String = "",
+        latitude: Double,
+        longitude: Double,
+        arrivalDate: Date,
+        departureDate: Date? = nil,
+        distanceOffset: Double = 0
+    ) {
+        self.id = id
+        self.name = name
+        self.address = address
+        self.latitude = latitude
+        self.longitude = longitude
+        self.arrivalDate = arrivalDate
+        self.departureDate = departureDate
+        self.distanceOffset = distanceOffset
+    }
+
+    var coordinate: CLLocationCoordinate2D {
+        CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+    }
+
+    var dwellDuration: TimeInterval {
+        let end = departureDate ?? Date()
+        return max(0, end.timeIntervalSince(arrivalDate))
     }
 }
 
@@ -152,15 +194,15 @@ enum MapStyleOption: String, CaseIterable, Identifiable {
 }
 
 enum RouteColorMode: String, CaseIterable, Identifiable {
-    case speed
     case solid
+    case speed
 
     var id: String { rawValue }
 
     var displayName: String {
         switch self {
+        case .solid: return "清新纯色"
         case .speed: return "速度热力"
-        case .solid: return "纯色路线"
         }
     }
 }
@@ -183,7 +225,7 @@ enum MilestoneInterval: Double, CaseIterable, Identifiable {
     }
 }
 
-// MARK: - SwiftData Persistent Model
+// MARK: - SwiftData Persistent Model (Lightweight-migration safe!)
 
 @Model
 final class TrackRecord {
@@ -205,6 +247,11 @@ final class TrackRecord {
     var waypointsData: Data
     var isDemo: Bool
 
+    // V2.0 additions with inline defaults for seamless SwiftData lightweight migration
+    var dayKey: String = ""
+    var isAutoDaily: Bool = false
+    var placesData: Data = Data()
+
     init(
         id: UUID = UUID(),
         title: String,
@@ -221,7 +268,10 @@ final class TrackRecord {
         averageSpeed: Double,
         points: [TrackPoint],
         waypoints: [TrackWaypoint] = [],
-        isDemo: Bool = false
+        places: [PlaceVisit] = [],
+        isDemo: Bool = false,
+        dayKey: String = "",
+        isAutoDaily: Bool = false
     ) {
         self.id = id
         self.title = title
@@ -239,11 +289,14 @@ final class TrackRecord {
         self.pointCount = points.count
         self.pointsData = (try? JSONEncoder().encode(points)) ?? Data()
         self.waypointsData = (try? JSONEncoder().encode(waypoints)) ?? Data()
+        self.placesData = (try? JSONEncoder().encode(places)) ?? Data()
         self.isDemo = isDemo
+        self.dayKey = dayKey
+        self.isAutoDaily = isAutoDaily
     }
 
     var activityMode: ActivityMode {
-        get { ActivityMode(rawValue: activityModeRaw) ?? .walking }
+        get { ActivityMode(rawValue: activityModeRaw) ?? .daily }
         set { activityModeRaw = newValue.rawValue }
     }
 
@@ -257,6 +310,11 @@ final class TrackRecord {
         return (try? JSONDecoder().decode([TrackWaypoint].self, from: waypointsData)) ?? []
     }
 
+    func decodedPlaces() -> [PlaceVisit] {
+        guard !placesData.isEmpty else { return [] }
+        return (try? JSONDecoder().decode([PlaceVisit].self, from: placesData)) ?? []
+    }
+
     func updatePoints(_ points: [TrackPoint]) {
         self.pointCount = points.count
         self.pointsData = (try? JSONEncoder().encode(points)) ?? Data()
@@ -264,5 +322,35 @@ final class TrackRecord {
 
     func updateWaypoints(_ waypoints: [TrackWaypoint]) {
         self.waypointsData = (try? JSONEncoder().encode(waypoints)) ?? Data()
+    }
+
+    func updatePlaces(_ places: [PlaceVisit]) {
+        self.placesData = (try? JSONEncoder().encode(places)) ?? Data()
+    }
+}
+
+// MARK: - Day Key Helper
+
+enum DayKeyHelper {
+    static func key(for date: Date = Date()) -> String {
+        let df = DateFormatter()
+        df.calendar = Calendar(identifier: .gregorian)
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "yyyy-MM-dd"
+        return df.string(from: date)
+    }
+
+    static func friendlyDayTitle(for date: Date = Date()) -> String {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "zh_CN")
+        df.dateFormat = "M月d日 · EEEE"
+        return df.string(from: date)
+    }
+
+    static func shortMonthDay(for date: Date) -> String {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "zh_CN")
+        df.dateFormat = "M月d日"
+        return df.string(from: date)
     }
 }
